@@ -6,6 +6,7 @@ import { Input, type FreeCamInputState } from './core/Input';
 import type { LightingPresetId } from './core/LightingPresets';
 import { Scene, type GraphicsQuality } from './core/Scene';
 import { DEFAULT_VEHICLE_ID, getVehicleConfig, listVehicles } from './data/vehicles';
+import { DEFAULT_MAP_MODE, type MapMode } from './data/maps/blosmConfig';
 import { Vehicle } from './entities/Vehicle';
 import { HUD, type HudTelemetry, type ScreenMode } from './ui/HUD';
 import { Minimap, type MinimapTelemetry } from './ui/Minimap';
@@ -30,6 +31,13 @@ function detectTouchDevice(): boolean {
   return coarsePointer || navigator.maxTouchPoints > 0;
 }
 
+function detectInitialMapMode(): MapMode {
+  if (typeof window === 'undefined') return DEFAULT_MAP_MODE;
+  const param = new URLSearchParams(window.location.search).get('map');
+  if (param === 'blosm' || param === 'osm') return param;
+  return DEFAULT_MAP_MODE;
+}
+
 function bootstrap(): void {
   const container = document.getElementById('app');
   if (!container) {
@@ -42,6 +50,7 @@ function bootstrap(): void {
   const camera = new Camera(scene.renderer.domElement);
 
   let screenMode: ScreenMode = 'title';
+  let mapMode: MapMode = detectInitialMapMode();
   let audioUnlocked = false;
   let audioMuted = false;
   let masterVolume = 1.0;
@@ -84,20 +93,33 @@ function bootstrap(): void {
   minimap.setVisible(false);
   minimap.setMobileLayout(mobileGuiEnabled);
 
-  // Load offline Bangsaen OSM map, hydrate minimap cache, and park hero car at Bangsaen Roundabout
-  void worldManager.loadOsmMap('/assets/maps/bangsaen.json').then((spawn) => {
-    const mapData = worldManager.getMapData();
-    if (mapData) {
-      minimap.setMapData(mapData);
-      mapLoaded = true;
-    }
-    if (!spawn) return;
-    const phys = activeVehicle.getPhysicsState();
-    if (screenMode === 'title' || phys.position.lengthSq() < 4) {
-      activeVehicle.setPose(TITLE_SHOWCASE_POS, TITLE_SHOWCASE_HEADING);
-      camera.snapToHeading(TITLE_SHOWCASE_HEADING);
-    }
-  });
+  // Load initial map mode (`'osm'` default, or `'blosm'` via `?map=blosm`) and hydrate minimap
+  const applyMapMode = (nextMode: MapMode): void => {
+    mapMode = nextMode;
+    void worldManager.setMapMode(nextMode).then((spawn) => {
+      const mapData = worldManager.getMapData();
+      if (mapData) {
+        minimap.setMapData(mapData);
+        mapLoaded = true;
+      }
+      if (!spawn) return;
+      const phys = activeVehicle.getPhysicsState();
+      if (screenMode === 'title' || phys.position.lengthSq() < 4) {
+        const dest =
+          nextMode === 'osm' && screenMode === 'title'
+            ? TITLE_SHOWCASE_POS
+            : new THREE.Vector3(spawn.x, 0, spawn.z);
+        const heading =
+          nextMode === 'osm' && screenMode === 'title'
+            ? TITLE_SHOWCASE_HEADING
+            : spawn.heading;
+        activeVehicle.setPose(dest, heading);
+        camera.snapToHeading(heading);
+      }
+    });
+  };
+
+  applyMapMode(mapMode);
 
   const switchVehicle = (vehicleId: string): void => {
     if (vehicleId === activeVehicle.config.id) return;
@@ -184,6 +206,10 @@ function bootstrap(): void {
     },
     onSelectVehicle: switchVehicle,
     onSelectLighting: setLightingPreset,
+    onSelectMapMode: (mode) => {
+      if (mode === worldManager.getMapMode() && worldManager.getStatus() === 'loaded') return;
+      applyMapMode(mode);
+    },
     onToggleMute: toggleMute,
     onMasterVolumeChange: setMasterVolume,
     onTogglePointerLock: () => {
@@ -269,6 +295,8 @@ function bootstrap(): void {
     isAdminMode: camera.isAdminMode(),
     adminFlySpeed: camera.getAdminFlySpeed(),
     lightingPreset: scene.getLightingPreset().id,
+    mapMode,
+    worldStatus: worldManager.getStatus(),
     mobileGuiEnabled,
     graphicsQuality,
   };
@@ -334,6 +362,8 @@ function bootstrap(): void {
       hudTelemetry.isAdminMode = isAdmin;
       hudTelemetry.adminFlySpeed = camera.getAdminFlySpeed();
       hudTelemetry.lightingPreset = scene.getLightingPreset().id;
+      hudTelemetry.mapMode = worldManager.getMapMode();
+      hudTelemetry.worldStatus = worldManager.getStatus();
       hudTelemetry.mobileGuiEnabled = mobileGuiEnabled;
       hudTelemetry.graphicsQuality = graphicsQuality;
       hud.update(hudTelemetry);

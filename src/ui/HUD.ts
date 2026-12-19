@@ -1,6 +1,8 @@
 import type { TouchControlKey } from '../core/Input';
 import { LIGHTING_PRESET_ORDER, type LightingPresetId } from '../core/LightingPresets';
 import type { GraphicsQuality } from '../core/Scene';
+import { MAP_MODE_ORDER, type MapMode } from '../data/maps/blosmConfig';
+import type { WorldLoadStatus } from '../world/WorldManager';
 
 export type ScreenMode = 'title' | 'playing';
 
@@ -16,6 +18,7 @@ export interface HudCallbacks {
   onSettingsOpenChange?: (open: boolean) => void;
   onSelectVehicle?: (vehicleId: string) => void;
   onSelectLighting?: (preset: LightingPresetId) => void;
+  onSelectMapMode?: (mode: MapMode) => void;
   onToggleMute?: () => void;
   onMasterVolumeChange?: (volume: number) => void;
   onTogglePointerLock?: () => void;
@@ -41,6 +44,8 @@ export interface HudTelemetry {
   isAdminMode: boolean;
   adminFlySpeed: number;
   lightingPreset: LightingPresetId;
+  mapMode: MapMode;
+  worldStatus: WorldLoadStatus;
   mobileGuiEnabled: boolean;
   graphicsQuality: GraphicsQuality;
 }
@@ -90,6 +95,8 @@ export class HUD {
   private readonly backToTitleBtn: HTMLButtonElement;
   private readonly vehicleGroupEl: HTMLElement;
   private readonly lightingGroupEl: HTMLElement;
+  private readonly mapModeGroupEl: HTMLElement;
+  private readonly mapStatusEl: HTMLElement;
   private readonly graphicsGroupEl: HTMLElement;
   private readonly muteToggleBtn: HTMLButtonElement;
   private readonly volumeSliderEl: HTMLInputElement;
@@ -100,6 +107,7 @@ export class HUD {
 
   private readonly vehicleButtonMap = new Map<string, HTMLButtonElement>();
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
+  private readonly mapModeButtonMap = new Map<MapMode, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
 
   // Multi-touch Mobile GUI elements & active pointer tracking
@@ -124,6 +132,8 @@ export class HUD {
   private lastAdminMode: boolean | null = null;
   private lastAdminSpeed = -1;
   private lastLightingPreset: LightingPresetId | null = null;
+  private lastMapMode: MapMode | null = null;
+  private lastWorldStatus: WorldLoadStatus | null = null;
   private lastMobileGui: boolean | null = null;
   private lastGraphicsQuality: GraphicsQuality | null = null;
 
@@ -258,6 +268,14 @@ export class HUD {
 
             <div class="settings-section">
               <div class="settings-label-row">
+                <span class="settings-label">MAP SOURCE (EXPERIMENTAL)</span>
+                <span class="settings-value-readout" data-ui="map-status">OSM</span>
+              </div>
+              <div class="settings-segmented" data-ui="settings-map-mode" role="group" aria-label="Select map source"></div>
+            </div>
+
+            <div class="settings-section">
+              <div class="settings-label-row">
                 <span class="settings-label">AUDIO</span>
                 <span class="settings-value-readout" data-ui="volume-value">100%</span>
               </div>
@@ -337,6 +355,8 @@ export class HUD {
     this.backToTitleBtn = this.query('[data-ui="back-to-title"]') as HTMLButtonElement;
     this.vehicleGroupEl = this.query('[data-ui="settings-vehicles"]');
     this.lightingGroupEl = this.query('[data-ui="settings-lighting"]');
+    this.mapModeGroupEl = this.query('[data-ui="settings-map-mode"]');
+    this.mapStatusEl = this.query('[data-ui="map-status"]');
     this.graphicsGroupEl = this.query('[data-ui="settings-graphics"]');
     this.muteToggleBtn = this.query('[data-ui="settings-mute"]') as HTMLButtonElement;
     this.volumeSliderEl = this.query('[data-ui="volume-slider"]') as HTMLInputElement;
@@ -348,6 +368,7 @@ export class HUD {
 
     this.populateVehicleButtons(vehicles);
     this.populateLightingButtons();
+    this.populateMapModeButtons();
     this.populateGraphicsButtons();
     this.bindTouchButtons();
 
@@ -424,6 +445,24 @@ export class HUD {
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+    }
+
+    if (data.mapMode !== this.lastMapMode || data.worldStatus !== this.lastWorldStatus) {
+      this.lastMapMode = data.mapMode;
+      this.lastWorldStatus = data.worldStatus;
+      for (const [mode, btn] of this.mapModeButtonMap) {
+        const active = mode === data.mapMode;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      this.mapStatusEl.textContent =
+        data.worldStatus === 'loading'
+          ? 'LOADING...'
+          : data.worldStatus === 'blosm-missing'
+            ? 'NO GLB · GRID FALLBACK'
+            : data.worldStatus === 'fallback-grid'
+              ? 'GRID FALLBACK'
+              : data.mapMode.toUpperCase();
     }
 
     if (data.graphicsQuality !== this.lastGraphicsQuality) {
@@ -540,6 +579,7 @@ export class HUD {
     this.mobileGuiBtn.removeEventListener('click', this.handleMobileGuiClick);
     this.vehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
+    this.mapModeGroupEl.removeEventListener('click', this.handleMapModeClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
     for (const btn of this.touchButtonElements) {
@@ -552,6 +592,7 @@ export class HUD {
 
     this.vehicleButtonMap.clear();
     this.lightingButtonMap.clear();
+    this.mapModeButtonMap.clear();
     this.graphicsButtonMap.clear();
     this.touchButtonElements.length = 0;
     this.root.remove();
@@ -588,6 +629,22 @@ export class HUD {
       this.lightingButtonMap.set(id, btn);
     }
     this.lightingGroupEl.addEventListener('click', this.handleLightingClick);
+  }
+
+  private populateMapModeButtons(): void {
+    this.mapModeGroupEl.textContent = '';
+    this.mapModeButtonMap.clear();
+    for (const mode of MAP_MODE_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'settings-seg-btn';
+      btn.dataset.mapMode = mode;
+      btn.textContent = mode.toUpperCase();
+      btn.setAttribute('aria-pressed', 'false');
+      this.mapModeGroupEl.appendChild(btn);
+      this.mapModeButtonMap.set(mode, btn);
+    }
+    this.mapModeGroupEl.addEventListener('click', this.handleMapModeClick);
   }
 
   private populateGraphicsButtons(): void {
@@ -722,6 +779,14 @@ export class HUD {
     target.blur();
     const id = target.dataset.lightingId as LightingPresetId | undefined;
     if (id) this.callbacks.onSelectLighting?.(id);
+  };
+
+  private readonly handleMapModeClick = (event: MouseEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLButtonElement)) return;
+    target.blur();
+    const mode = target.dataset.mapMode as MapMode | undefined;
+    if (mode) this.callbacks.onSelectMapMode?.(mode);
   };
 
   private readonly handleGraphicsClick = (event: MouseEvent): void => {
