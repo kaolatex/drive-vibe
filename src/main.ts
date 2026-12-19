@@ -373,6 +373,8 @@ function bootstrap(): void {
       __DRIVE_VIBE_QA__?: {
         play: () => void;
         teleport: (x: number, z: number, headingRad: number) => void;
+        setAerialCamera: (x: number, y: number, z: number, yaw: number, pitch: number) => void;
+        exitAerialCamera: () => void;
         setLighting: (presetId: LightingPresetId) => void;
         getStats: () => {
           fps: number;
@@ -398,6 +400,12 @@ function bootstrap(): void {
       if (camera.isAdminMode()) {
         camera.teleportAdminNear(dest, headingRad);
       }
+    },
+    setAerialCamera: (x: number, y: number, z: number, yaw: number, pitch: number) => {
+      camera.setAdminPose(x, y, z, yaw, pitch);
+    },
+    exitAerialCamera: () => {
+      camera.setAdminMode(false);
     },
     setLighting: (presetId: LightingPresetId) => {
       setLightingPreset(presetId);

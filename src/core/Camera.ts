@@ -283,6 +283,17 @@ export class Camera {
     this.adminPitch = -0.35;
   }
 
+  /** Positions Admin Free-Cam deterministically (used for Before/After aerial QA). */
+  public setAdminPose(x: number, y: number, z: number, yaw: number, pitch: number): void {
+    this.setAdminMode(true);
+    this.adminPos.set(x, y, z);
+    this.adminYaw = yaw;
+    this.adminPitch = THREE.MathUtils.clamp(pitch, -1.48, 1.48);
+    this.scratchEuler.set(this.adminPitch, this.adminYaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.scratchEuler);
+    this.camera.position.copy(this.adminPos);
+  }
+
   /** Updates 6-DOF Admin Free-Cam flight (independent of vehicle physics). */
   public updateAdminFreeCam(input: Readonly<FreeCamInputState>, dt: number): void {
     const safeDt = Math.max(dt, 1e-4);

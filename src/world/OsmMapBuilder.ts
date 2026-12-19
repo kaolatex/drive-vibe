@@ -781,10 +781,12 @@ export class OsmMapBuilder {
                 const coastX = this.sampleCoastXAtZ(localCoast, bz);
                 const nearRoundabout =
                   roundabout !== null && Math.hypot(bx - roundabout.x, bz - roundabout.z) < 26.5;
-                // Keep East & South roundabout open parking plazas (?4) completely free of fill buildings
+                // Keep all 3 roundabout storefront parking lots & driveway openings (Blocks S, E, N)
+                // completely clear of procedural fill buildings so cars turn & park freely!
                 const inRoundaboutParkingPlaza =
-                  (bx >= 158 && bx <= 186 && bz >= -71 && bz <= -41) ||
-                  (bx >= 108 && bx <= 142 && bz >= -48 && bz <= -19);
+                  (bx >= 102 && bx <= 162 && bz >= -56 && bz <= -12) || // Block S South Parking + Driveways
+                  (bx >= 156 && bx <= 204 && bz >= -82 && bz <= -36) || // Block E East Parking + Driveways
+                  (bx >= 98 && bx <= 205 && bz >= -146 && bz <= -94); // Block N North-East Parking + Driveways
 
                 if (
                   bx > coastX + 19 &&
@@ -1207,6 +1209,28 @@ export class OsmMapBuilder {
       accum = d - segLen;
     }
 
+    // Layer C: Intentional coconut palms anchored inside the framed concrete planter islands around the roundabout
+    const planterPalms: readonly [number, number][] = [
+      [88.5, -90.5],
+      [91.0, -96.8],
+      [87.2, -98.5],
+      [64.0, -68.0],
+      [101.2, -55.8],
+      [121.0, -102.0],
+      [164.0, -72.0],
+    ];
+    for (let i = 0; i < planterPalms.length; i++) {
+      const [px, pz] = planterPalms[i];
+      const h1 = this.hash2D(px * 0.9 + i, pz * 1.1);
+      const h2 = this.hash2D(pz * 0.7, px * 0.8 + i);
+      const h3 = this.hash2D(px * 1.3, pz * 0.6 - i);
+      pos.set(px, 0.2, pz);
+      euler.set((h1 - 0.5) * 0.08, h3 * Math.PI * 2, (h2 - 0.5) * 0.08, 'YXZ');
+      quat.setFromEuler(euler);
+      scale.setScalar(BASE_PALM_HEIGHT * (0.88 + h2 * 0.22));
+      matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+    }
+
     const isTouchDevice =
       typeof window !== 'undefined' &&
       ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
@@ -1351,12 +1375,8 @@ export class OsmMapBuilder {
                 }
               }
             }
-          } else if (rz >= -48 && rz <= 30 && distPos % BLOCK_CYCLE < 22) {
-            // Subtle transition pocket near roundabout corner ONLY; ZERO umbrellas along Wonnapha seawall/rocks (z > 30)
-            const h1 = this.hash2D(rx + 13.7, rz - 29.1);
-            const h2 = this.hash2D(rz * 0.7 + 5.3, rx * 0.9);
-            const seaDist = halfRoadW + 9.5 + h1 * 4.0;
-            tryAddUmbrella(rx + seaX * seaDist, rz + seaZ * seaDist, seaFacingYaw, h1, h2);
+          } else {
+            // Wonnapha Beachfront (`154652978`): ZERO beach umbrellas (distinct seawall + coastal granite rock identity)
           }
 
           d += UMBRELLA_SPACING;
@@ -1520,8 +1540,8 @@ export class OsmMapBuilder {
         );
       }
 
-      // On interlocking brick paver beachfront roads, omit harsh yellow highway lines to match Street View
-      if (isPaver) continue;
+      // On interlocking brick paver beachfront roads or short roundabout slip ramps, omit overlapping lane paint lines
+      if (isPaver || road.id === 154464421 || road.id === 694840183) continue;
 
       const markY = y + 0.004;
       if (road.width >= 7.5) {
@@ -1796,14 +1816,29 @@ export class OsmMapBuilder {
       group.add(seaMesh);
       geometries.push(seaGeo);
 
-      // Golden sand beach apron meeting the seaward edge of Bangsaen Sai 1 without spilling past the red line
+      // Golden sand beach apron strictly on Bangsaen Beach (North of Wonnapha seawall transition `z <= -28`),
+      // while Wonnapha (`z >= -34`) transitions to weathered rocky coastal base beneath seawall & granite boulders!
       const sandRibbonBuf: RibbonBuffers = {
         positions: [],
         normals: [],
         uvs: [],
         indices: [],
       };
-      this.appendPolylineRibbon(sandRibbonBuf, localCoast, 22, Y_BEACH_APRON, -15.5, SAND_TILE_METERS);
+      const wonnaphaRockBaseBuf: RibbonBuffers = {
+        positions: [],
+        normals: [],
+        uvs: [],
+        indices: [],
+      };
+
+      const northCoast = localCoast.filter(([, z]) => z <= -24);
+      const southCoast = localCoast.filter(([, z]) => z >= -36);
+      if (northCoast.length >= 2) {
+        this.appendPolylineRibbon(sandRibbonBuf, northCoast, 22, Y_BEACH_APRON, -15.5, SAND_TILE_METERS);
+      }
+      if (southCoast.length >= 2) {
+        this.appendPolylineRibbon(wonnaphaRockBaseBuf, southCoast, 18, Y_BEACH_POLY + 0.002, -13.0, 8.0);
+      }
 
       // Bridge wider sand stretch on Upper Bangsaen (`36817678`, where road sits 70–105m from coastline)
       // so zero urban green grass ever peeks between the seaside promenade and the ocean.
@@ -1829,6 +1864,15 @@ export class OsmMapBuilder {
         coastSandMesh.name = 'OsmCoastlineSandApron';
         group.add(coastSandMesh);
         geometries.push(coastSandGeo);
+      }
+
+      if (wonnaphaRockBaseBuf.indices.length > 0) {
+        const rockBaseGeo = this.finalizeRibbonGeometry(wonnaphaRockBaseBuf);
+        const rockBaseMesh = new THREE.Mesh(rockBaseGeo, matSet.commercialPlaza);
+        rockBaseMesh.receiveShadow = true;
+        rockBaseMesh.name = 'OsmWonnaphaCoastalEmbankment';
+        group.add(rockBaseMesh);
+        geometries.push(rockBaseGeo);
       }
 
       // Soft feathered alpha-gradient wave-foam ribbon (uvTileMeters === halfWidth*2 => u in [0, 1])

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { BangsaenFrontageBuilder, type BuiltFrontagePass } from './BangsaenFrontageBuilder';
 import type { OsmRoad } from './OsmMapBuilder';
 
 export interface BuiltVerticalSlice {
@@ -136,9 +137,14 @@ export class BangsaenVerticalSlice {
     const rockMatricesA: THREE.Matrix4[] = [];
     const rockMatricesB: THREE.Matrix4[] = [];
 
-    // Grounded Thai Food Stall instanced batches (4 poles + counter + 3 canopy color palettes)
+    // Grounded Thai Food Stall instanced batches (4 poles + cart counter + tables + stools + ice coolers + 3 tent palettes)
     const stallPoleMatrices: THREE.Matrix4[] = [];
     const stallCounterMatrices: THREE.Matrix4[] = [];
+    const stallTableMatrices: THREE.Matrix4[] = [];
+    const stallStoolRedMatrices: THREE.Matrix4[] = [];
+    const stallStoolBlueMatrices: THREE.Matrix4[] = [];
+    const stallCoolerRedMatrices: THREE.Matrix4[] = [];
+    const stallCoolerBlueMatrices: THREE.Matrix4[] = [];
     const stallCanopyBuckets: [THREE.Matrix4[], THREE.Matrix4[], THREE.Matrix4[]] = [[], [], []];
     let stallCount = 0;
 
@@ -236,34 +242,42 @@ export class BangsaenVerticalSlice {
           pedBollardMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
         }
 
-        // 1C. Grounded Thai Som Tum & Seafood Canvas Food Stalls along BOTH flanks of the 6.0m walk lane
-        this.sampleAlong(ksmSlicePts, 6.2, 16.0, (x, z, ux, uz, seaX, seaZ, dist, idx) => {
+        // 1C. Organic Clustered Thai Som Tum & Seafood Canvas Stalls (2–4 stalls per cluster alternating
+        //     with generous 12–18 m open coastal cross-passages; NEVER uniform robotic spacing!)
+        //     Every stall has 4 grounded steel poles, food cart counter, folding table, plastic stools & ice cooler.
+        this.sampleAlong(ksmSlicePts, 4.6, 15.0, (x, z, ux, uz, seaX, seaZ, dist, idx) => {
           if (dist > SLICE_LENGTH_METERS - 14) return;
           const avail = measurePerpDistToCoast(localCoast, x, z) - hwRed;
           const b = solveBangsaenCoastalBands(avail);
 
           // Place stalls on East flank (facing West into walk lane) & West flank (facing East into walk lane)
-          const flanks: readonly { centerDist: number; faceSign: number; salt: number }[] = [
-            { centerDist: hwRed + b.palmMedian + b.stallEast * 0.5, faceSign: 1, salt: 11.3 },
+          const flanks: readonly { centerDist: number; faceSign: number; salt: number; phaseShift: number }[] = [
+            { centerDist: hwRed + b.palmMedian + b.stallEast * 0.5, faceSign: 1, salt: 11.3, phaseShift: 0 },
             {
               centerDist: hwRed + b.palmMedian + b.stallEast + b.openWalk + b.stallWest * 0.5,
               faceSign: -1,
               salt: 27.7,
+              phaseShift: 14.0,
             },
           ];
 
           for (const flank of flanks) {
+            // Organic cluster rhythm: ~32m cycle with 12–17m active vendor cluster (2–4 stalls) + 15–20m open gap
+            const cyclePos = (dist + flank.phaseShift) % 34.0;
+            const clusterIdx = Math.floor((dist + flank.phaseShift) / 34.0);
+            const clusterLen = 12.0 + this.hash2D(clusterIdx * 3.1 + flank.salt, 7.7) * 6.5;
+            if (cyclePos > clusterLen) continue;
+
             const h1 = this.hash2D(x * 0.71 + flank.salt, z * 0.89);
             const h2 = this.hash2D(z * 0.53, x * 1.17 - flank.salt);
-            // Organic vendor breaks (~24% open cross-passages toward beach & palms)
-            if (h1 < 0.24) continue;
+            if (h1 < 0.12) continue;
 
-            const sx = x + seaX * flank.centerDist + ux * (h2 - 0.5) * 0.9;
-            const sz = z + seaZ * flank.centerDist + uz * (h2 - 0.5) * 0.9;
+            const sx = x + seaX * flank.centerDist + ux * (h2 - 0.5) * 0.7;
+            const sz = z + seaZ * flank.centerDist + uz * (h2 - 0.5) * 0.7;
             const faceYaw = Math.atan2(seaX * flank.faceSign, seaZ * flank.faceSign);
 
             // Stall dimensions (length along walkway, depth perpendicular, roof height)
-            const stallLen = 3.2 + h2 * 1.1;
+            const stallLen = 3.25 + h2 * 0.85;
             const stallDepth = Math.min(b.stallEast - 0.8, 3.0);
             const poleH = 2.38 + (h1 - 0.5) * 0.14;
 
@@ -272,28 +286,57 @@ export class BangsaenVerticalSlice {
             const halfD = stallDepth * 0.44;
             const cosY = Math.cos(faceYaw);
             const sinY = Math.sin(faceYaw);
+            const localToWorld = (lx: number, lz: number): [number, number] => [
+              sx + lx * cosY + lz * sinY,
+              sz - lx * sinY + lz * cosY,
+            ];
+
             quat.setFromAxisAngle(yAxis, faceYaw);
             for (const lx of [-halfL, halfL]) {
               for (const lz of [-halfD, halfD]) {
-                const wx = sx + lx * cosY + lz * sinY;
-                const wz = sz - lx * sinY + lz * cosY;
+                const [wx, wz] = localToWorld(lx, lz);
                 pos.set(wx, 0, wz);
                 scale.set(1, poleH, 1);
                 stallPoleMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
               }
             }
 
-            // Grounded Thai Som Tum / seafood stall counter resting flush on y = 0 (facing open walkway)
-            const counterOffset = halfD * 0.42;
-            pos.set(sx + counterOffset * sinY, 0, sz + counterOffset * cosY);
-            scale.set(stallLen * 0.78, 0.88, 0.72);
+            // 1) Grounded Thai Som Tum / seafood food cart counter resting flush on y = 0
+            const [cx, cz] = localToWorld(-halfL * 0.25, halfD * 0.34);
+            pos.set(cx, 0, cz);
+            scale.set(stallLen * 0.52, 0.88, 0.72);
             stallCounterMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
-            // Pitched Thai striped canvas tent roof with hanging valance resting squarely ON TOP of all 4 poles
+            // 2) Ice Cooler Box (`ถังน้ำแข็ง` red or blue) seated directly beside food cart at y = 0
+            const [ix, iz] = localToWorld(halfL * 0.48, halfD * 0.34);
+            pos.set(ix, 0, iz);
+            scale.set(0.68, 0.56, 0.48);
+            const coolerMat = new THREE.Matrix4().compose(pos, quat, scale);
+            if ((idx + clusterIdx) % 2 === 0) stallCoolerRedMatrices.push(coolerMat);
+            else stallCoolerBlueMatrices.push(coolerMat);
+
+            // 3) Grounded Folding Dining Table (`โต๊ะ`) & Plastic Stools (`เก้าอี้`) tucked cleanly under canopy
+            const [tx, tz] = localToWorld(0.05, -halfD * 0.32);
+            pos.set(tx, 0, tz);
+            scale.set(1.22, 0.72, 0.72);
+            stallTableMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+
+            for (const stoolOffX of [-0.42, 0.42]) {
+              for (const stoolOffZ of [-0.52, 0.52]) {
+                const [stx, stz] = localToWorld(0.05 + stoolOffX, -halfD * 0.32 + stoolOffZ);
+                pos.set(stx, 0, stz);
+                scale.set(0.32, 0.44, 0.32);
+                const stoolM = new THREE.Matrix4().compose(pos, quat, scale);
+                if ((idx + (stoolOffX > 0 ? 1 : 0)) % 2 === 0) stallStoolRedMatrices.push(stoolM);
+                else stallStoolBlueMatrices.push(stoolM);
+              }
+            }
+
+            // 4) Pitched Thai striped canvas tent roof with hanging valance resting squarely ON TOP of all 4 poles
             quat.setFromAxisAngle(yAxis, faceYaw);
             pos.set(sx, poleH, sz);
             scale.set(stallLen + 0.45, 1, stallDepth + 0.45);
-            const paletteIdx = (idx + (flank.faceSign > 0 ? 0 : 1) + Math.floor(h2 * 3)) % 3;
+            const paletteIdx = (clusterIdx + (flank.faceSign > 0 ? 0 : 1) + Math.floor(h2 * 3)) % 3;
             stallCanopyBuckets[paletteIdx].push(new THREE.Matrix4().compose(pos, quat, scale));
             stallCount++;
           }
@@ -327,8 +370,8 @@ export class BangsaenVerticalSlice {
       });
 
       // 2B. Wonnapha Coastal Seawall Barrier + Low Safety Guard Posts (distinct from Bangsaen Beach!)
-      // Begins smoothly past the provisional transition zone (dist >= 110 m)
-      this.sampleAlong(wonnaphaSlicePts, 5.0, 110.0, (x, z, ux, uz, seaX, seaZ, _dist, idx) => {
+      // Begins smoothly right after the roundabout beachfront corner (dist >= 32 m) so wide sand/umbrellas never continue down Wonnapha
+      this.sampleAlong(wonnaphaSlicePts, 5.0, 32.0, (x, z, ux, uz, seaX, seaZ, _dist, idx) => {
         const rotY = Math.atan2(ux, uz);
         quat.setFromAxisAngle(yAxis, rotY);
 
@@ -400,39 +443,15 @@ export class BangsaenVerticalSlice {
     }
 
     // =========================================================================
-    // PART 3: ROUNDABOUT OPEN PARKING PLAZAS (?4 — separates lot from shopfronts)
+    // PART 3: GROUND & STREET FRONTAGE PASS (Roundabout Plazas, Parking Lots & Wonnapha Frontage)
     // =========================================================================
-    if (roundabout) {
-      const plazaTex = trackTex(this.createParkingPlazaTexture(maxAnisotropy));
-      const plazaMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: plazaTex,
-          roughness: 0.9,
-          metalness: 0.02,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1,
-        }),
-      );
-
-      // 3A. East Roundabout Open Parking Lot (strictly clear of BUU dual carriageway & side street)
-      const eastPlazaGeo = trackGeo(new THREE.PlaneGeometry(22, 24));
-      eastPlazaGeo.rotateX(-Math.PI / 2);
-      const eastPlazaMesh = new THREE.Mesh(eastPlazaGeo, plazaMat);
-      eastPlazaMesh.position.set(172, -0.026, -56);
-      eastPlazaMesh.receiveShadow = true;
-      eastPlazaMesh.name = 'SliceRoundaboutEastParkingPlaza';
-      group.add(eastPlazaMesh);
-
-      // 3B. South Roundabout Beachfront Parking Lot (real Street View parking lot facing the monument)
-      const southPlazaGeo = trackGeo(new THREE.PlaneGeometry(24, 20));
-      southPlazaGeo.rotateX(-Math.PI / 2);
-      const southPlazaMesh = new THREE.Mesh(southPlazaGeo, plazaMat);
-      southPlazaMesh.position.set(125, -0.026, -34);
-      southPlazaMesh.rotation.y = -0.55;
-      southPlazaMesh.receiveShadow = true;
-      southPlazaMesh.name = 'SliceRoundaboutSouthParkingPlaza';
-      group.add(southPlazaMesh);
+    const frontagePass: BuiltFrontagePass | null = BangsaenFrontageBuilder.build(
+      roads,
+      roundabout,
+      maxAnisotropy,
+    );
+    if (frontagePass) {
+      group.add(frontagePass.group);
     }
 
     // =========================================================================
@@ -495,6 +514,28 @@ export class BangsaenVerticalSlice {
       false,
       true,
     );
+
+    // Folding dining tables, plastic stools (red/blue), and Thai ice coolers (red/blue) under each stall
+    const stallTableMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xd8dce0, roughness: 0.55, metalness: 0.2 }),
+    );
+    const stoolRedMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xc93b32, roughness: 0.62, metalness: 0.05 }),
+    );
+    const stoolBlueMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1d6ba8, roughness: 0.62, metalness: 0.05 }),
+    );
+    const coolerRedMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xd1382e, roughness: 0.48, metalness: 0.08 }),
+    );
+    const coolerBlueMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1c75bc, roughness: 0.48, metalness: 0.08 }),
+    );
+    this.mountInstanced('SliceThaiStallTables', stallCounterGeo, stallTableMat, stallTableMatrices, group, false, true);
+    this.mountInstanced('SliceThaiStallStoolsRed', stallCounterGeo, stoolRedMat, stallStoolRedMatrices, group, false, true);
+    this.mountInstanced('SliceThaiStallStoolsBlue', stallCounterGeo, stoolBlueMat, stallStoolBlueMatrices, group, false, true);
+    this.mountInstanced('SliceThaiStallCoolersRed', stallCounterGeo, coolerRedMat, stallCoolerRedMatrices, group, false, true);
+    this.mountInstanced('SliceThaiStallCoolersBlue', stallCounterGeo, coolerBlueMat, stallCoolerBlueMatrices, group, false, true);
 
     const canopyGeo = trackGeo(this.createThaiTentCanopyGeometry());
     const canopyPalettes: readonly [string, string][] = [
@@ -686,6 +727,7 @@ export class BangsaenVerticalSlice {
     }
 
     const dispose = (): void => {
+      frontagePass?.dispose();
       for (const t of textures) t.dispose();
       for (const m of materials) m.dispose();
       for (const g of geometries) g.dispose();
@@ -1053,38 +1095,6 @@ export class BangsaenVerticalSlice {
     const tex = new THREE.CanvasTexture(canvas);
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = Math.min(8, maxAnisotropy);
-    return tex;
-  }
-
-  private static createParkingPlazaTexture(maxAnisotropy: number): THREE.CanvasTexture {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.fillStyle = '#8b8f94';
-      ctx.fillRect(0, 0, 512, 512);
-      // Crisp white parking stall bay markings
-      ctx.strokeStyle = 'rgba(244, 246, 248, 0.78)';
-      ctx.lineWidth = 5;
-      for (let y = 36; y < 480; y += 56) {
-        ctx.beginPath();
-        ctx.moveTo(28, y);
-        ctx.lineTo(210, y);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.moveTo(302, y);
-        ctx.lineTo(484, y);
-        ctx.stroke();
-      }
-      // Subtle yellow hazard crosshatch edge facing the roundabout
-      ctx.strokeStyle = 'rgba(234, 192, 74, 0.6)';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(10, 10, 492, 492);
-    }
-    const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(8, maxAnisotropy);
     return tex;
