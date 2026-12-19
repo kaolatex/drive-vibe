@@ -1,0 +1,378 @@
+import * as THREE from 'three';
+import './style.css';
+import { Camera } from './core/Camera';
+import { Engine } from './core/Engine';
+import { Input, type FreeCamInputState } from './core/Input';
+import type { LightingPresetId } from './core/LightingPresets';
+import { Scene, type GraphicsQuality } from './core/Scene';
+import { DEFAULT_VEHICLE_ID, getVehicleConfig, listVehicles } from './data/vehicles';
+import { Vehicle } from './entities/Vehicle';
+import { HUD, type HudTelemetry, type ScreenMode } from './ui/HUD';
+import { Minimap, type MinimapTelemetry } from './ui/Minimap';
+import { WorldManager } from './world/WorldManager';
+
+const IDLE_FREECAM_INPUT: Readonly<FreeCamInputState> = {
+  forward: 0,
+  right: 0,
+  vertical: 0,
+  boost: false,
+};
+
+// Hero showcase spot on Bangsaen Sai 1 directly in front of Bangsaen Roundabout Monument
+const BANGSAEN_ROUNDABOUT_POS = new THREE.Vector3(130.27, 0, -69.97);
+const TITLE_SHOWCASE_POS = new THREE.Vector3(86.2, 0, -64.6);
+const TITLE_SHOWCASE_HEADING = Math.atan2(15.4, -10.6); // Points cleanly toward beachfront corner (70.8, -54.0)
+
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarsePointer =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  return coarsePointer || navigator.maxTouchPoints > 0;
+}
+
+function bootstrap(): void {
+  const container = document.getElementById('app');
+  if (!container) {
+    throw new Error('Root #app container not found.');
+  }
+
+  const scene = new Scene(container);
+  const worldManager = new WorldManager(scene);
+  const input = new Input();
+  const camera = new Camera(scene.renderer.domElement);
+
+  let screenMode: ScreenMode = 'title';
+  let audioUnlocked = false;
+  let audioMuted = false;
+  let masterVolume = 1.0;
+  let mobileGuiEnabled = detectTouchDevice();
+  let graphicsQuality: GraphicsQuality = scene.getGraphicsQuality();
+  let mapLoaded = false;
+
+  // Start in real-time Title Screen showcase mode
+  camera.setTitleShowcase(true);
+
+  let activeVehicle = new Vehicle(getVehicleConfig(DEFAULT_VEHICLE_ID));
+  activeVehicle.setAudioMasterVolume(masterVolume);
+  scene.add(activeVehicle.root);
+
+  const placeVehicleAtShowcase = (): void => {
+    if (mapLoaded) {
+      activeVehicle.setPose(TITLE_SHOWCASE_POS, TITLE_SHOWCASE_HEADING);
+      camera.snapToHeading(TITLE_SHOWCASE_HEADING);
+    } else {
+      activeVehicle.setPose(new THREE.Vector3(0, 0, 0), 0);
+      camera.snapToHeading(0);
+    }
+  };
+
+  const minimap = new Minimap(container, {
+    onTeleport: (target) => {
+      const dest = new THREE.Vector3(target.x, 0, target.z);
+      activeVehicle.setPose(dest, target.heading);
+      camera.snapToHeading(target.heading);
+      if (camera.isAdminMode()) {
+        camera.teleportAdminNear(dest, target.heading);
+      }
+    },
+    onExpandedChange: (expanded) => {
+      if (expanded && camera.isPointerLocked()) {
+        camera.exitPointerLock();
+      }
+    },
+  });
+  minimap.setVisible(false);
+  minimap.setMobileLayout(mobileGuiEnabled);
+
+  // Load offline Bangsaen OSM map, hydrate minimap cache, and park hero car at Bangsaen Roundabout
+  void worldManager.loadOsmMap('/assets/maps/bangsaen.json').then((spawn) => {
+    const mapData = worldManager.getMapData();
+    if (mapData) {
+      minimap.setMapData(mapData);
+      mapLoaded = true;
+    }
+    if (!spawn) return;
+    const phys = activeVehicle.getPhysicsState();
+    if (screenMode === 'title' || phys.position.lengthSq() < 4) {
+      activeVehicle.setPose(TITLE_SHOWCASE_POS, TITLE_SHOWCASE_HEADING);
+      camera.snapToHeading(TITLE_SHOWCASE_HEADING);
+    }
+  });
+
+  const switchVehicle = (vehicleId: string): void => {
+    if (vehicleId === activeVehicle.config.id) return;
+
+    const prevState = activeVehicle.getPhysicsState();
+    const spawnPos = prevState.position.clone();
+    const spawnHeading = prevState.heading;
+
+    // Fully remove and dispose previous vehicle (Geometry, Material, Texture & AudioNodes)
+    scene.remove(activeVehicle.root);
+    activeVehicle.dispose();
+
+    const nextVehicle = new Vehicle(getVehicleConfig(vehicleId));
+    nextVehicle.setPose(spawnPos, spawnHeading);
+    nextVehicle.setAudioMuted(audioMuted);
+    nextVehicle.setAudioMasterVolume(masterVolume);
+    if (audioUnlocked) {
+      nextVehicle.unlockAudio();
+    }
+
+    activeVehicle = nextVehicle;
+    scene.add(activeVehicle.root);
+  };
+
+  const setLightingPreset = (presetId: LightingPresetId): void => {
+    const preset = scene.setLightingPreset(presetId);
+    worldManager.applyLightingPreset(preset);
+  };
+
+  const toggleMute = (): void => {
+    audioMuted = !audioMuted;
+    activeVehicle.setAudioMuted(audioMuted);
+  };
+
+  const setMasterVolume = (volume: number): void => {
+    masterVolume = THREE.MathUtils.clamp(volume, 0, 1);
+    activeVehicle.setAudioMasterVolume(masterVolume);
+    if (masterVolume > 0 && audioMuted) {
+      audioMuted = false;
+      activeVehicle.setAudioMuted(false);
+    }
+  };
+
+  const enterPlayingMode = (): void => {
+    if (screenMode === 'playing') return;
+    screenMode = 'playing';
+    audioUnlocked = true;
+    activeVehicle.unlockAudio();
+
+    const phys = activeVehicle.getPhysicsState();
+    camera.transitionFromTitleToChase(phys.heading);
+    minimap.setVisible(true);
+    minimap.setMobileLayout(mobileGuiEnabled);
+  };
+
+  const returnToTitleScreen = (): void => {
+    screenMode = 'title';
+    input.clearTouchControls();
+    minimap.setExpanded(false);
+    minimap.setVisible(false);
+    camera.setTitleShowcase(true);
+    placeVehicleAtShowcase();
+  };
+
+  const vehicleOptions = listVehicles().map((v) => ({
+    id: v.id,
+    name: v.name,
+    category: v.category,
+  }));
+
+  const hud = new HUD(container, vehicleOptions, {
+    onPlay: enterPlayingMode,
+    onBackToTitle: returnToTitleScreen,
+    onSettingsOpenChange: (open) => {
+      if (open) {
+        input.clearTouchControls();
+        if (camera.isPointerLocked()) {
+          camera.exitPointerLock();
+        }
+        if (minimap.isExpanded()) {
+          minimap.setExpanded(false);
+        }
+      }
+    },
+    onSelectVehicle: switchVehicle,
+    onSelectLighting: setLightingPreset,
+    onToggleMute: toggleMute,
+    onMasterVolumeChange: setMasterVolume,
+    onTogglePointerLock: () => {
+      if (screenMode === 'playing') {
+        camera.togglePointerLock();
+      }
+    },
+    onToggleAdminMode: () => {
+      if (screenMode === 'playing') {
+        camera.toggleAdminMode();
+      }
+    },
+    onToggleMobileGui: (enabled) => {
+      mobileGuiEnabled = enabled;
+      if (!enabled) {
+        input.clearTouchControls();
+      }
+      minimap.setMobileLayout(enabled);
+    },
+    onSelectGraphicsQuality: (quality) => {
+      graphicsQuality = quality;
+      scene.setGraphicsQuality(quality);
+    },
+    onTouchControl: (control, active) => {
+      input.setTouchControl(control, active);
+    },
+  });
+
+  // Unlock Web Audio API cleanly on first user interaction
+  input.onFirstInteraction(() => {
+    audioUnlocked = true;
+    activeVehicle.unlockAudio();
+  });
+
+  // In-game hotkeys (ignored on Title Screen or while Settings Modal is open)
+  input.onCameraToggle(() => {
+    if (screenMode === 'playing' && !hud.isSettingsOpen() && !camera.isAdminMode()) {
+      camera.toggleMode();
+    }
+  });
+
+  input.onAdminToggle(() => {
+    if (screenMode === 'playing' && !hud.isSettingsOpen()) {
+      camera.toggleAdminMode();
+    }
+  });
+
+  input.onMapToggle(() => {
+    if (screenMode === 'playing' && !hud.isSettingsOpen()) {
+      minimap.toggleExpanded();
+    }
+  });
+
+  // Escape priority: close Expanded Map -> close Settings -> open Settings (when playing & unlocked)
+  input.onEscape(() => {
+    if (minimap.isExpanded()) {
+      minimap.setExpanded(false);
+      return;
+    }
+    if (hud.isSettingsOpen()) {
+      hud.setSettingsOpen(false);
+      return;
+    }
+    if (screenMode === 'playing' && !camera.isPointerLocked()) {
+      hud.setSettingsOpen(true);
+    }
+  });
+
+  // Reusable HUD & Minimap telemetry payloads (zero per-frame allocations)
+  const hudTelemetry: HudTelemetry = {
+    screenMode,
+    vehicleId: activeVehicle.config.id,
+    vehicleName: activeVehicle.config.name,
+    vehicleCategory: activeVehicle.config.category,
+    speedKmh: 0,
+    gearDisplay: '1',
+    rpm: activeVehicle.config.physics.idleRpm,
+    maxRpm: activeVehicle.config.physics.redlineRpm,
+    isDrifting: false,
+    isMuted: audioMuted,
+    masterVolume,
+    isPointerLocked: camera.isPointerLocked(),
+    isAdminMode: camera.isAdminMode(),
+    adminFlySpeed: camera.getAdminFlySpeed(),
+    lightingPreset: scene.getLightingPreset().id,
+    mobileGuiEnabled,
+    graphicsQuality,
+  };
+
+  const minimapTelemetry: MinimapTelemetry = {
+    vehicle: { x: 0, z: 0, heading: 0 },
+    adminCam: { x: 0, z: 0, heading: 0 },
+    isAdminMode: false,
+  };
+
+  const engine = new Engine({
+    onFixedUpdate: (fixedDt) => {
+      // Suspend driving physics controls on Title Screen, in Settings, in Admin Free-Cam, or Expanded Map
+      if (
+        screenMode !== 'playing' ||
+        hud.isSettingsOpen() ||
+        camera.isAdminMode() ||
+        minimap.isExpanded()
+      ) {
+        return;
+      }
+      activeVehicle.fixedUpdate(input.getState(), fixedDt);
+    },
+    onRenderUpdate: (dt) => {
+      activeVehicle.update(dt);
+      worldManager.update(dt);
+
+      const camTarget = activeVehicle.getCameraTarget();
+      const isAdmin = camera.isAdminMode();
+
+      if (screenMode === 'title') {
+        camera.updateTitleShowcase(
+          camTarget,
+          mapLoaded ? BANGSAEN_ROUNDABOUT_POS : null,
+          dt,
+        );
+        scene.updateShadowFocus(camTarget.position);
+      } else if (isAdmin) {
+        const freezeFly = minimap.isExpanded() || hud.isSettingsOpen();
+        camera.updateAdminFreeCam(
+          freezeFly ? IDLE_FREECAM_INPUT : input.getFreeCamState(),
+          dt,
+        );
+        scene.updateShadowFocus(camera.camera.position);
+      } else {
+        camera.update(camTarget, dt);
+        scene.updateShadowFocus(camTarget.position);
+      }
+
+      const phys = activeVehicle.getPhysicsState();
+      hudTelemetry.screenMode = screenMode;
+      hudTelemetry.vehicleId = activeVehicle.config.id;
+      hudTelemetry.vehicleName = activeVehicle.config.name;
+      hudTelemetry.vehicleCategory = activeVehicle.config.category;
+      hudTelemetry.speedKmh = phys.speedKmh;
+      hudTelemetry.gearDisplay = phys.gearDisplay;
+      hudTelemetry.rpm = phys.rpm;
+      hudTelemetry.maxRpm = phys.maxRpm;
+      hudTelemetry.isDrifting = phys.isDrifting;
+      hudTelemetry.isMuted = audioMuted;
+      hudTelemetry.masterVolume = masterVolume;
+      hudTelemetry.isPointerLocked = camera.isPointerLocked();
+      hudTelemetry.isAdminMode = isAdmin;
+      hudTelemetry.adminFlySpeed = camera.getAdminFlySpeed();
+      hudTelemetry.lightingPreset = scene.getLightingPreset().id;
+      hudTelemetry.mobileGuiEnabled = mobileGuiEnabled;
+      hudTelemetry.graphicsQuality = graphicsQuality;
+      hud.update(hudTelemetry);
+
+      if (screenMode === 'playing') {
+        minimapTelemetry.vehicle.x = phys.position.x;
+        minimapTelemetry.vehicle.z = phys.position.z;
+        minimapTelemetry.vehicle.heading = phys.heading;
+        if (minimapTelemetry.adminCam) {
+          minimapTelemetry.adminCam.x = camera.camera.position.x;
+          minimapTelemetry.adminCam.z = camera.camera.position.z;
+          minimapTelemetry.adminCam.heading = camera.getAdminHeading();
+        }
+        minimapTelemetry.isAdminMode = isAdmin;
+        minimap.update(minimapTelemetry);
+      }
+
+      scene.render(camera.camera);
+    },
+    onResize: (width, height) => {
+      scene.resize(width, height);
+      camera.resize(width, height);
+      minimap.resize();
+    },
+  });
+
+  engine.start();
+
+  // Clean shutdown on HMR or page unload
+  window.addEventListener('beforeunload', () => {
+    engine.dispose();
+    activeVehicle.dispose();
+    worldManager.dispose();
+    minimap.dispose();
+    camera.dispose();
+    input.dispose();
+    hud.dispose();
+    scene.dispose();
+  });
+}
+
+bootstrap();

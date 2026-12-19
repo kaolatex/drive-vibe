@@ -1,0 +1,529 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { CameraTarget } from '../core/Camera';
+import type { InputState } from '../core/Input';
+import type { VehicleConfig } from '../data/vehicles/types';
+import {
+  EngineAudio,
+  type AudioPlaybackMode,
+  type EngineAudioTelemetry,
+} from '../systems/EngineAudio';
+import { VehiclePhysics, type VehiclePhysicsState } from '../systems/VehiclePhysics';
+
+export type ModelLoadStatus = 'loading' | 'glb' | 'placeholder';
+
+interface MappedWheel {
+  /** Node spun around its local X-axis for forward/reverse rolling */
+  spinNode: THREE.Object3D;
+  /** Optional pivot node rotated around its local Y-axis for front-wheel steering */
+  steerPivot?: THREE.Object3D;
+  /** Direction multiplier (+1 or -1) for rolling spin */
+  spinDirection: number;
+}
+
+const HEADLIGHT_EMISSIVE_INTENSITY = 2.4;
+const TAILLIGHT_IDLE_INTENSITY = 1.15;
+const TAILLIGHT_BRAKE_INTENSITY = 4.2;
+
+/**
+ * Vehicle entity combining external GLB loading (with simple box + 4-cylinder fallback),
+ * automatic wheel & headlight/taillight emissive mapping, VehiclePhysics simulation,
+ * and decoupled EngineAudio telemetry playback.
+ */
+export class Vehicle {
+  public readonly config: VehicleConfig;
+  public readonly root: THREE.Group;
+
+  private readonly bodyGroup: THREE.Group;
+  private readonly physics: VehiclePhysics;
+  private readonly audio: EngineAudio;
+
+  private visualRoot: THREE.Object3D | null = null;
+  private modelStatus: ModelLoadStatus = 'loading';
+  private mappedWheels: MappedWheel[] = [];
+  private taillightMaterials: THREE.MeshStandardMaterial[] = [];
+  private currentTaillightIntensity = TAILLIGHT_IDLE_INTENSITY;
+  private disposed = false;
+
+  // Reusable objects for zero-allocation per-frame camera/audio updates
+  private readonly cameraTarget: CameraTarget;
+  private readonly audioTelemetry: EngineAudioTelemetry = {
+    rpm: 0,
+    maxRpm: 0,
+    throttle: 0,
+    speed: 0,
+    gearChanged: false,
+    isDrifting: false,
+  };
+
+  constructor(config: VehicleConfig) {
+    this.config = config;
+    this.root = new THREE.Group();
+    this.root.name = `Vehicle_${config.id}`;
+
+    this.bodyGroup = new THREE.Group();
+    this.root.add(this.bodyGroup);
+
+    this.physics = new VehiclePhysics(config);
+    this.audio = new EngineAudio(config.audio);
+
+    const hoodCfg = config.model.hoodCameraOffset ?? {
+      x: 0,
+      y: config.model.dimensions.height * 0.85,
+      z: -config.model.dimensions.length * 0.08,
+    };
+
+    const state = this.physics.getState();
+    this.cameraTarget = {
+      position: state.position,
+      quaternion: this.root.quaternion,
+      heading: state.heading,
+      velocity: state.velocity,
+      speedKmh: state.speedKmh,
+      hoodOffset: new THREE.Vector3(hoodCfg.x, hoodCfg.y, hoodCfg.z),
+    };
+
+    // Mount the simple box placeholder immediately so rendering never stalls or crashes
+    this.mountPlaceholder();
+    void this.loadExternalModel();
+  }
+
+  public unlockAudio(): void {
+    this.audio.unlock();
+  }
+
+  public setAudioMuted(muted: boolean): void {
+    this.audio.setMuted(muted);
+  }
+
+  public isAudioMuted(): boolean {
+    return this.audio.isMuted();
+  }
+
+  public setAudioMasterVolume(vol: number): void {
+    this.audio.setMasterVolume(vol);
+  }
+
+  public setPose(position: THREE.Vector3, heading: number): void {
+    this.physics.reset(position, heading);
+    this.root.position.copy(position);
+    this.root.rotation.set(0, heading, 0);
+  }
+
+  public getModelStatus(): ModelLoadStatus {
+    return this.modelStatus;
+  }
+
+  public getAudioMode(): AudioPlaybackMode {
+    return this.audio.getMode();
+  }
+
+  public getPhysicsState(): Readonly<VehiclePhysicsState> {
+    return this.physics.getState();
+  }
+
+  public getCameraTarget(): Readonly<CameraTarget> {
+    const state = this.physics.getState();
+    this.cameraTarget.heading = state.heading;
+    this.cameraTarget.speedKmh = state.speedKmh;
+    return this.cameraTarget;
+  }
+
+  /** Executes one deterministic physics substep. */
+  public fixedUpdate(input: Readonly<InputState>, fixedDt: number): void {
+    this.physics.step(input, fixedDt);
+  }
+
+  /** Syncs 3D visual transforms, wheel animations, brake lights, and decoupled engine audio. */
+  public update(dt: number): void {
+    const state = this.physics.getState();
+
+    // Update world root position and yaw
+    this.root.position.copy(state.position);
+    this.root.rotation.set(0, state.heading, 0);
+
+    // Apply subtle pitch (squat/dive) and roll (cornering weight transfer) to chassis
+    this.bodyGroup.rotation.set(state.pitchAngle, 0, state.rollAngle);
+
+    // Animate mapped wheels (steering on front pivot, rolling spin on all 4)
+    for (const wheel of this.mappedWheels) {
+      if (wheel.steerPivot) {
+        wheel.steerPivot.rotation.y = state.steerAngle;
+      }
+      wheel.spinNode.rotation.x = -state.wheelSpinAngle * wheel.spinDirection;
+    }
+
+    // Smoothly brighten taillight emissive intensity on brake or handbrake input
+    if (this.taillightMaterials.length > 0) {
+      const targetIntensity = state.isBraking
+        ? TAILLIGHT_BRAKE_INTENSITY
+        : TAILLIGHT_IDLE_INTENSITY;
+      const alpha = 1 - Math.exp(-18 * dt);
+      this.currentTaillightIntensity = THREE.MathUtils.lerp(
+        this.currentTaillightIntensity,
+        targetIntensity,
+        alpha,
+      );
+      for (const mat of this.taillightMaterials) {
+        mat.emissiveIntensity = this.currentTaillightIntensity;
+      }
+    }
+
+    // Feed strictly decoupled telemetry to EngineAudio
+    this.audioTelemetry.rpm = state.rpm;
+    this.audioTelemetry.maxRpm = state.maxRpm;
+    this.audioTelemetry.throttle = state.throttle;
+    this.audioTelemetry.speed = state.speedKmh;
+    this.audioTelemetry.gearChanged = this.physics.consumeGearChanged();
+    this.audioTelemetry.isDrifting = state.isDrifting;
+
+    this.audio.update(this.audioTelemetry, dt);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.audio.dispose();
+    this.clearCurrentVisual();
+  }
+
+  private async loadExternalModel(): Promise<void> {
+    const { path, scale, rotationY, offsetY = 0 } = this.config.model;
+
+    try {
+      const response = await fetch(path);
+      if (!response.ok) {
+        this.setPlaceholderActive();
+        return;
+      }
+
+      // Guard against Vite dev server returning index.html for missing files
+      const contentType = response.headers.get('content-type') ?? '';
+      if (contentType.includes('text/html') || contentType.includes('application/json')) {
+        this.setPlaceholderActive();
+        return;
+      }
+
+      const arrayBuffer = await response.arrayBuffer();
+      if (this.disposed || arrayBuffer.byteLength < 12) {
+        this.setPlaceholderActive();
+        return;
+      }
+
+      const loader = new GLTFLoader();
+      const gltf = await loader.parseAsync(arrayBuffer, '');
+
+      // Guard against async race if this Vehicle was disposed while parsing
+      if (this.disposed) {
+        this.disposeObjectTree(gltf.scene);
+        return;
+      }
+
+      const modelRoot = gltf.scene;
+      modelRoot.scale.setScalar(scale);
+      modelRoot.rotation.y = rotationY;
+      modelRoot.position.y = offsetY;
+
+      modelRoot.traverse((child) => {
+        if (child instanceof THREE.Mesh) {
+          child.castShadow = true;
+          child.receiveShadow = true;
+        }
+      });
+
+      this.clearCurrentVisual();
+      this.visualRoot = modelRoot;
+      this.bodyGroup.add(modelRoot);
+
+      this.mappedWheels = this.mapModelWheels(modelRoot);
+      this.mapModelLights(modelRoot);
+      this.modelStatus = 'glb';
+    } catch {
+      this.setPlaceholderActive();
+    }
+  }
+
+  private setPlaceholderActive(): void {
+    if (!this.disposed) {
+      this.modelStatus = 'placeholder';
+    }
+  }
+
+  /**
+   * Auto-maps front and rear wheel nodes by name from VehicleConfig.model.wheels.
+   * Front wheels are wrapped in an in-place pivot group so steering yaw and
+   * rolling pitch remain completely decoupled.
+   */
+  private mapModelWheels(modelRoot: THREE.Object3D): MappedWheel[] {
+    const wheelNames = this.config.model.wheels;
+    const entries: Array<{ name: string; steerable: boolean }> = [
+      { name: wheelNames.fl, steerable: true },
+      { name: wheelNames.fr, steerable: true },
+      { name: wheelNames.rl, steerable: false },
+      { name: wheelNames.rr, steerable: false },
+    ];
+
+    const mapped: MappedWheel[] = [];
+
+    for (const entry of entries) {
+      const node = this.findNodeByName(modelRoot, entry.name);
+      if (!node) continue;
+
+      if (entry.steerable && node.parent) {
+        const pivot = new THREE.Group();
+        pivot.name = `${node.name}_SteerPivot`;
+        pivot.position.copy(node.position);
+        pivot.quaternion.copy(node.quaternion);
+        pivot.scale.copy(node.scale);
+
+        const parent = node.parent;
+        parent.add(pivot);
+
+        node.position.set(0, 0, 0);
+        node.quaternion.identity();
+        node.scale.set(1, 1, 1);
+        pivot.add(node);
+
+        mapped.push({
+          spinNode: node,
+          steerPivot: pivot,
+          spinDirection: 1,
+        });
+      } else {
+        mapped.push({
+          spinNode: node,
+          spinDirection: 1,
+        });
+      }
+    }
+
+    return mapped;
+  }
+
+  /**
+   * Maps optional headlight and taillight nodes from `VehicleConfig.lights`,
+   * cloning materials so emissive intensity changes remain isolated and trigger
+   * selective HDR bloom cleanly.
+   */
+  private mapModelLights(modelRoot: THREE.Object3D): void {
+    this.taillightMaterials = [];
+
+    const lights = this.config.lights;
+    if (!lights) return;
+
+    if (lights.headlights) {
+      this.collectEmissiveMaterials(
+        modelRoot,
+        lights.headlights,
+        0xfff4e0,
+        HEADLIGHT_EMISSIVE_INTENSITY,
+      );
+    }
+
+    if (lights.taillights) {
+      this.taillightMaterials = this.collectEmissiveMaterials(
+        modelRoot,
+        lights.taillights,
+        0xff1820,
+        TAILLIGHT_IDLE_INTENSITY,
+      );
+    }
+  }
+
+  private collectEmissiveMaterials(
+    modelRoot: THREE.Object3D,
+    names: readonly string[],
+    fallbackColorHex: number,
+    initialIntensity: number,
+  ): THREE.MeshStandardMaterial[] {
+    const collected: THREE.MeshStandardMaterial[] = [];
+    const seen = new Set<THREE.MeshStandardMaterial>();
+    const replacedOriginals = new Set<THREE.Material>();
+
+    for (const name of names) {
+      const node = this.findNodeByName(modelRoot, name);
+      if (!node) continue;
+
+      node.traverse((child) => {
+        if (!(child instanceof THREE.Mesh)) return;
+
+        const prepareMaterial = (mat: THREE.Material): THREE.Material => {
+          if (mat instanceof THREE.MeshStandardMaterial) {
+            // Clone so light emissive updates never leak onto shared body materials
+            const cloned = mat.clone();
+            replacedOriginals.add(mat);
+            if (cloned.emissive.getHex() === 0x000000) {
+              cloned.emissive.setHex(fallbackColorHex);
+            }
+            cloned.emissiveIntensity = initialIntensity;
+            cloned.toneMapped = false;
+            if (!seen.has(cloned)) {
+              seen.add(cloned);
+              collected.push(cloned);
+            }
+            return cloned;
+          }
+          return mat;
+        };
+
+        if (Array.isArray(child.material)) {
+          child.material = child.material.map(prepareMaterial);
+        } else {
+          child.material = prepareMaterial(child.material);
+        }
+      });
+    }
+
+    // Dispose any replaced original material that is no longer referenced by other meshes
+    if (replacedOriginals.size > 0) {
+      const stillReferenced = new Set<THREE.Material>();
+      modelRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m) stillReferenced.add(m);
+          }
+        }
+      });
+      for (const orig of replacedOriginals) {
+        if (!stillReferenced.has(orig)) {
+          orig.dispose();
+        }
+      }
+    }
+
+    return collected;
+  }
+
+  private findNodeByName(root: THREE.Object3D, targetName: string): THREE.Object3D | null {
+    const exact = root.getObjectByName(targetName);
+    if (exact) return exact;
+
+    const lower = targetName.toLowerCase();
+    let found: THREE.Object3D | null = null;
+    root.traverse((child) => {
+      if (!found && child.name.toLowerCase() === lower) {
+        found = child;
+      }
+    });
+    return found;
+  }
+
+  /**
+   * Minimal fallback placeholder when no external `.glb` file is present:
+   * a single simple box chassis with 4 simple cylinder wheels sized from config.
+   */
+  private mountPlaceholder(): void {
+    this.clearCurrentVisual();
+
+    const { dimensions, wheelRadius } = this.config.model;
+    const placeholderGroup = new THREE.Group();
+    placeholderGroup.name = 'PlaceholderVehicle';
+
+    const bodyHeight = dimensions.height * 0.65;
+    const groundClearance = Math.max(wheelRadius * 0.65, 0.2);
+
+    const chassisGeo = new THREE.BoxGeometry(dimensions.width, bodyHeight, dimensions.length);
+    const chassisMat = new THREE.MeshStandardMaterial({
+      color: 0xd8dce4,
+      roughness: 0.42,
+      metalness: 0.2,
+    });
+    const chassisMesh = new THREE.Mesh(chassisGeo, chassisMat);
+    chassisMesh.position.y = groundClearance + bodyHeight * 0.5;
+    chassisMesh.castShadow = true;
+    chassisMesh.receiveShadow = true;
+    placeholderGroup.add(chassisMesh);
+
+    const wheelWidth = 0.24;
+    const wheelGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 16);
+    wheelGeo.rotateZ(Math.PI / 2);
+    const wheelMat = new THREE.MeshStandardMaterial({
+      color: 0x1b1d22,
+      roughness: 0.85,
+      metalness: 0.08,
+    });
+
+    const halfTrack = dimensions.width * 0.5 - wheelWidth * 0.35;
+    const halfWheelbase = this.config.physics.wheelbase * 0.5;
+
+    const wheelSpecs: Array<{ x: number; z: number; steerable: boolean; name: string }> = [
+      { x: -halfTrack, z: -halfWheelbase, steerable: true, name: 'Placeholder_FL' },
+      { x: halfTrack, z: -halfWheelbase, steerable: true, name: 'Placeholder_FR' },
+      { x: -halfTrack, z: halfWheelbase, steerable: false, name: 'Placeholder_RL' },
+      { x: halfTrack, z: halfWheelbase, steerable: false, name: 'Placeholder_RR' },
+    ];
+
+    const mapped: MappedWheel[] = [];
+
+    for (const spec of wheelSpecs) {
+      const wheelMesh = new THREE.Mesh(wheelGeo, wheelMat);
+      wheelMesh.name = spec.name;
+      wheelMesh.castShadow = true;
+      wheelMesh.receiveShadow = true;
+
+      if (spec.steerable) {
+        const pivot = new THREE.Group();
+        pivot.position.set(spec.x, wheelRadius, spec.z);
+        pivot.add(wheelMesh);
+        placeholderGroup.add(pivot);
+        mapped.push({
+          spinNode: wheelMesh,
+          steerPivot: pivot,
+          spinDirection: 1,
+        });
+      } else {
+        wheelMesh.position.set(spec.x, wheelRadius, spec.z);
+        placeholderGroup.add(wheelMesh);
+        mapped.push({
+          spinNode: wheelMesh,
+          spinDirection: 1,
+        });
+      }
+    }
+
+    this.visualRoot = placeholderGroup;
+    this.bodyGroup.add(placeholderGroup);
+    this.mappedWheels = mapped;
+  }
+
+  private clearCurrentVisual(): void {
+    if (!this.visualRoot) return;
+
+    this.bodyGroup.remove(this.visualRoot);
+    this.disposeObjectTree(this.visualRoot);
+
+    this.visualRoot = null;
+    this.mappedWheels = [];
+    this.taillightMaterials = [];
+  }
+
+  /**
+   * Deeply disposes all Geometries, Materials, and embedded Textures inside an Object3D tree
+   * so vehicle switching never leaks GPU memory.
+   */
+  private disposeObjectTree(root: THREE.Object3D): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    const materials = new Set<THREE.Material>();
+    const textures = new Set<THREE.Texture>();
+
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geometries.add(obj.geometry);
+        const matList = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of matList) {
+          if (!mat) continue;
+          materials.add(mat);
+          for (const value of Object.values(mat)) {
+            if (value instanceof THREE.Texture) {
+              textures.add(value);
+            }
+          }
+        }
+      }
+    });
+
+    for (const tex of textures) tex.dispose();
+    for (const mat of materials) mat.dispose();
+    for (const geo of geometries) geo.dispose();
+  }
+}

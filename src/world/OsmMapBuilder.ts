@@ -1,0 +1,1863 @@
+import * as THREE from 'three';
+import {
+  DEFAULT_LIGHTING_PRESET_ID,
+  LIGHTING_PRESETS,
+  type LightingPreset,
+} from '../core/LightingPresets';
+import { mountBangsaenRoundaboutLandmark, type BuiltLandmark } from './BangsaenLandmark';
+import { applyLightingPresetToWater } from './CoastalWaterShader';
+import {
+  buildInstancedAssetGroup,
+  loadNormalizedGlbParts,
+  type InstancedAssetGroup,
+  type NormalizedGlbPart,
+} from './EnvAssetInstancer';
+import { createWorldMaterialSet, type WorldMaterialSet } from './WorldMaterials';
+
+export interface OsmRoad {
+  id: number;
+  type: string;
+  name: string;
+  width: number;
+  oneway: boolean;
+  points: readonly [number, number][];
+}
+
+export interface OsmBuilding {
+  x: number;
+  z: number;
+  w: number;
+  d: number;
+  h: number;
+  rotY: number;
+  kind?: string;
+}
+
+export interface OsmPoi {
+  x: number;
+  z: number;
+  kind: 'amenity' | 'shop' | 'tourism';
+  tag: string;
+  name: string;
+}
+
+export interface OsmZones {
+  commercial?: readonly (readonly [number, number][])[];
+  leisure?: readonly (readonly [number, number][])[];
+}
+
+export interface OsmSpawnPoint {
+  x: number;
+  z: number;
+  heading: number;
+  roadName: string;
+}
+
+export interface OsmMapMeta {
+  name: string;
+  fetchedAt: string;
+  bounds: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+  };
+  spawn: OsmSpawnPoint;
+  counts?: Record<string, number>;
+}
+
+export interface OsmMapData {
+  meta: OsmMapMeta;
+  roads: readonly OsmRoad[];
+  buildings: readonly OsmBuilding[];
+  pois?: readonly OsmPoi[];
+  zones?: OsmZones;
+  coastlines: readonly (readonly [number, number][])[];
+  beaches: readonly (readonly [number, number][])[];
+  waters: readonly (readonly [number, number][])[];
+}
+
+export interface BuiltOsmWorld {
+  group: THREE.Group;
+  spawn: OsmSpawnPoint;
+  stats: {
+    roads: number;
+    buildings: number;
+    streetlamps: number;
+    palms: number;
+    umbrellas: number;
+  };
+  update: (dt: number) => void;
+  applyLightingPreset: (preset: LightingPreset) => void;
+  dispose: () => void;
+}
+
+interface RibbonBuffers {
+  positions: number[];
+  normals: number[];
+  uvs: number[];
+  indices: number[];
+}
+
+const ENV_MODEL_PATHS = {
+  palmTree: '/assets/models/env/palm-tree.glb',
+  streetLamp: '/assets/models/env/street-lamp.glb',
+  beachUmbrella: '/assets/models/env/bangsaen-beach-umbrella.glb',
+} as const;
+
+// Clean vertical elevation strata (R35 NISMO tires ride flush at y = 0.000, zero Z-fighting!)
+const Y_LAND_BASE = -0.10;
+const Y_COMMERCIAL_ZONE = -0.088;
+const Y_LEISURE_ZONE = -0.082;
+const Y_OCEAN = -0.06;
+const Y_INLAND_WATER = -0.05;
+const Y_BEACH_APRON = -0.036;
+const Y_BEACH_POLY = -0.032;
+const Y_FOAM = -0.028;
+const Y_PROMENADE = -0.024;
+const Y_SIDEWALK = -0.022;
+
+const ROAD_Y_BY_TYPE: Record<string, number> = {
+  motorway: 0.0,
+  trunk: -0.001,
+  primary: -0.002,
+  secondary: -0.003,
+  tertiary: -0.004,
+  motorway_link: -0.005,
+  trunk_link: -0.005,
+  primary_link: -0.006,
+  secondary_link: -0.007,
+  tertiary_link: -0.008,
+  unclassified: -0.010,
+  residential: -0.012,
+  living_street: -0.014,
+  service: -0.016,
+  road: -0.013,
+};
+
+// World-space metric UV tile sizes (prevents texture stretching on any OSM road/beach size!)
+const ASPHALT_TILE_METERS = 6.0;
+const PAVER_TILE_METERS = 3.2;
+const SIDEWALK_TILE_METERS = 4.0;
+const SAND_TILE_METERS = 14.0;
+
+// Lower Bangsaen / Wonnapha Beachfront interlocking brick paver OSM way IDs
+// (Bangsaen Roundabout ring `154464422` & `1320610147` stay asphalt; `694840182` splits at [87.3, -65.4])
+const BEACHFRONT_PAVER_ROAD_IDS = new Set([
+  154652978, // บางแสนสาย 1 (Lower Bangsaen / Wonnapha Beachfront south of roundabout)
+  154464425, // Beachfront corner spur meeting the red-line transition at [87.3, -65.4]
+  345489216, // Wonnapha southern beachfront continuation
+]);
+const ROUNDABOUT_TO_BEACH_SPLIT_ROAD_ID = 694840182;
+const ROUNDABOUT_TO_BEACH_SPLIT_INDEX = 2; // Exact junction vertex [87.3, -65.4]
+
+const LAMP_ROAD_TYPES = new Set(['trunk', 'primary', 'secondary', 'tertiary']);
+const SIDEWALK_ROAD_TYPES = new Set(['primary', 'secondary', 'tertiary']);
+const MAX_STREETLAMP_INSTANCES = 1800;
+const MAX_PALM_INSTANCES = 2200;
+const MAX_UMBRELLA_INSTANCES = 2400;
+const ROAD_GRID_CELL = 5;
+const ROAD_CORE_CELL = 3;
+
+/**
+ * Pure OSM Base Geometry + External `.glb` Instancing World Builder.
+ * - Base map geometry (roads, sidewalks, beach, water, ground) is decoupled from PBR materials (`WorldMaterials.ts`).
+ * - Uses strict metric 1:1 UVs with `RepeatWrapping` so asphalt & sand never stretch.
+ * - Eliminates procedural primitive props: instantiates external `.glb` assets (`palm-tree.glb`,
+ *   `street-lamp.glb`, `bangsaen-beach-umbrella.glb`, and external building `.glb` slots) via `InstancedMesh`
+ *   with randomized Y rotation, organic scale variation (0.85–1.25), and exact ground-flush Y seating.
+ */
+export class OsmMapBuilder {
+  public static build(
+    data: OsmMapData,
+    maxAnisotropy = 8,
+    initialPreset: LightingPreset = LIGHTING_PRESETS[DEFAULT_LIGHTING_PRESET_ID],
+  ): BuiltOsmWorld {
+    const group = new THREE.Group();
+    group.name = `OsmWorld_${data.meta.name}`;
+
+    const geometries: THREE.BufferGeometry[] = [];
+    const managedInstancedGroups = new Set<InstancedAssetGroup>();
+    const lampEmissiveMaterials: THREE.MeshStandardMaterial[] = [];
+    let currentPreset = initialPreset;
+    let disposed = false;
+
+    // Decoupled PBR Material & Texture Factory (Poly Haven 1K PBR + Procedural Fallback)
+    const matSet: WorldMaterialSet = createWorldMaterialSet(maxAnisotropy, initialPreset);
+
+    const mountExternalGlbInstances = (
+      name: string,
+      glbUrl: string,
+      normalizeMode: 'unitBox' | 'unitHeight',
+      keepOriginXZ: boolean,
+      matrices: THREE.Matrix4[],
+      options: {
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+      } = {},
+    ): void => {
+      if (matrices.length === 0) return;
+
+      void loadNormalizedGlbParts(glbUrl, normalizeMode, keepOriginXZ).then((parts) => {
+        if (!parts) return;
+        if (disposed) {
+          for (const p of parts) {
+            p.geometry.dispose();
+            p.material.dispose();
+          }
+          return;
+        }
+
+        options.onPartsLoaded?.(parts);
+        const instGroup = buildInstancedAssetGroup(name, parts, matrices, {
+          castShadow: options.castShadow,
+          receiveShadow: options.receiveShadow,
+        });
+        managedInstancedGroups.add(instGroup);
+        group.add(instGroup.group);
+      });
+    };
+
+    // Precompute clipped N -> S Bangsaen coastline, roundabout center, & road clearance grids
+    const localCoast = this.extractLocalCoastline(data);
+    const roundabout = this.detectBangsaenRoundabout(data);
+    const roadClearance = this.buildRoadClearanceGrid(data.roads);
+    const roadCoreGrid = this.buildRoadCoreGrid(data.roads);
+
+    // 1. Base Urban Ground Plane (matte concrete/coastal grass PBR)
+    const landGeo = new THREE.PlaneGeometry(12000, 12000);
+    landGeo.rotateX(-Math.PI / 2);
+    const landMesh = new THREE.Mesh(landGeo, matSet.urbanGround);
+    landMesh.position.y = Y_LAND_BASE;
+    landMesh.receiveShadow = true;
+    landMesh.name = 'OsmLandBase';
+    group.add(landMesh);
+    geometries.push(landGeo);
+
+    // 2. Ocean Water (GLSL Fresnel + FogExp2), Feathered Foam, Bright Bangsaen Sand & Inland Water
+    this.buildWaterAndBeachGeometry(data, localCoast, matSet, group, geometries);
+
+    // 2B. OSM Commercial / Retail Plazas & Leisure Parks
+    this.buildLanduseZonesGeometry(data.zones, matSet, group, geometries);
+
+    // 3. Roads (Asphalt + Lower Bangsaen Brick Pavers), Sidewalks, Seaside Promenade & Markings
+    this.buildRoadsAndSidewalksGeometry(data.roads, matSet, group, geometries);
+
+    // 4. Cohesive Coastal Shophouses (OSM Buildings + OSM POIs + Procedural Roadside Fill) — 4 Draw Calls!
+    const buildingCount = this.buildCoastalBuildingsAndRoadsideFill(
+      data.buildings,
+      data.pois ?? [],
+      data.roads,
+      localCoast,
+      roundabout,
+      roadCoreGrid,
+      matSet,
+      group,
+      geometries,
+    );
+
+    // 5. External `street-lamp.glb` InstancedMesh aligned to real OSM highways & sidewalks
+    const lampCount = this.buildStreetlampInstances(
+      data.roads,
+      localCoast,
+      roundabout,
+      roadCoreGrid,
+      mountExternalGlbInstances,
+      (mat) => {
+        mat.emissiveIntensity = currentPreset.streetLampEmissiveIntensity;
+        mat.toneMapped = false;
+        lampEmissiveMaterials.push(mat);
+      },
+    );
+
+    // 6. External `palm-tree.glb` InstancedMesh clusters along Upper & Lower Bangsaen / Wonnapha
+    const palmCount = this.buildCoastalPalmInstances(
+      localCoast,
+      data.roads,
+      roadClearance,
+      mountExternalGlbInstances,
+    );
+
+    // 7. External `bangsaen-beach-umbrella.glb` InstancedMesh vendor clusters along the beach
+    const umbrellaCount = this.buildBeachUmbrellaInstances(
+      localCoast,
+      data.roads,
+      roadClearance,
+      mountExternalGlbInstances,
+    );
+
+    // 8. Hero Landmark: Bangsaen Roundabout Monument (kept untouched per user instruction)
+    let landmark: BuiltLandmark | null = null;
+    if (roundabout) {
+      landmark = mountBangsaenRoundaboutLandmark(
+        roundabout.x,
+        roundabout.z,
+        roundabout.facingAngle,
+      );
+      group.add(landmark.group);
+    }
+
+    const update = (dt: number): void => {
+      matSet.water.uniforms.uTime.value += dt;
+    };
+
+    const applyLightingPreset = (preset: LightingPreset): void => {
+      currentPreset = preset;
+      applyLightingPresetToWater(matSet.water, preset);
+      for (const lampMat of lampEmissiveMaterials) {
+        lampMat.emissiveIntensity = preset.streetLampEmissiveIntensity;
+      }
+    };
+
+    const dispose = (): void => {
+      disposed = true;
+      landmark?.dispose();
+      for (const instGroup of managedInstancedGroups) {
+        group.remove(instGroup.group);
+        instGroup.dispose();
+      }
+      managedInstancedGroups.clear();
+      lampEmissiveMaterials.length = 0;
+      for (const geo of geometries) geo.dispose();
+      matSet.dispose();
+      group.clear();
+    };
+
+    return {
+      group,
+      spawn: data.meta.spawn,
+      stats: {
+        roads: data.roads.length,
+        buildings: buildingCount,
+        streetlamps: lampCount,
+        palms: palmCount,
+        umbrellas: umbrellaCount,
+      },
+      update,
+      applyLightingPreset,
+      dispose,
+    };
+  }
+
+  private static detectBangsaenRoundabout(
+    data: OsmMapData,
+  ): { x: number; z: number; facingAngle: number } | null {
+    const ringWays = data.roads.filter(
+      (r) =>
+        r.type === 'secondary' &&
+        r.oneway &&
+        r.name === '' &&
+        r.points.length >= 5 &&
+        r.points.some((p) => Math.hypot(p[0] - 130, p[1] + 70) < 40),
+    );
+
+    if (ringWays.length > 0) {
+      const pts = ringWays.flatMap((r) => r.points);
+      let sumX = 0;
+      let sumZ = 0;
+      for (const p of pts) {
+        sumX += p[0];
+        sumZ += p[1];
+      }
+      return {
+        x: sumX / pts.length,
+        z: sumZ / pts.length,
+        facingAngle: Math.atan2(1.0, -0.34),
+      };
+    }
+
+    const b = data.meta.bounds;
+    if (130.27 >= b.minX && 130.27 <= b.maxX && -69.97 >= b.minZ && -69.97 <= b.maxZ) {
+      return { x: 130.27, z: -69.97, facingAngle: Math.atan2(1.0, -0.34) };
+    }
+    return null;
+  }
+
+  private static extractLocalCoastline(data: OsmMapData): [number, number][] {
+    if (data.coastlines.length === 0) return [];
+
+    let mainCoast = data.coastlines[0];
+    for (const c of data.coastlines) {
+      if (c.length > mainCoast.length) mainCoast = c;
+    }
+    if (mainCoast.length < 2) return [];
+
+    const minClipZ = data.meta.bounds.minZ - 1200;
+    const maxClipZ = data.meta.bounds.maxZ + 1200;
+    const minClipX = data.meta.bounds.minX - 1500;
+    const maxClipX = data.meta.bounds.maxX + 1500;
+
+    let local = mainCoast.filter(
+      ([x, z]) => x >= minClipX && x <= maxClipX && z >= minClipZ && z <= maxClipZ,
+    );
+    if (local.length < 2) local = mainCoast.slice();
+
+    return local[0][1] <= local[local.length - 1][1]
+      ? local.map((p) => [p[0], p[1]])
+      : local.slice().reverse().map((p) => [p[0], p[1]]);
+  }
+
+  private static sampleCoastXAtZ(coast: readonly [number, number][], z: number): number {
+    if (coast.length === 0) return -Infinity;
+    if (z <= coast[0][1]) return coast[0][0];
+    const last = coast[coast.length - 1];
+    if (z >= last[1]) return last[0];
+
+    let bestX = coast[0][0];
+    let bestDz = Infinity;
+    for (let i = 0; i < coast.length - 1; i++) {
+      const a = coast[i];
+      const b = coast[i + 1];
+      const minZ = Math.min(a[1], b[1]);
+      const maxZ = Math.max(a[1], b[1]);
+      if (z >= minZ && z <= maxZ) {
+        const span = b[1] - a[1];
+        const t = Math.abs(span) > 1e-4 ? (z - a[1]) / span : 0;
+        return a[0] + (b[0] - a[0]) * t;
+      }
+      const dz = Math.abs(a[1] - z);
+      if (dz < bestDz) {
+        bestDz = dz;
+        bestX = a[0];
+      }
+    }
+    return bestX;
+  }
+
+  private static buildRoadClearanceGrid(roads: readonly OsmRoad[]): Set<string> {
+    const blocked = new Set<string>();
+
+    for (const road of roads) {
+      if (road.points.length < 2) continue;
+      const padRadius = road.width * 0.5 + 1.8;
+      const cellPad = Math.ceil(padRadius / ROAD_GRID_CELL);
+
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const a = road.points[i];
+        const b = road.points[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const len = Math.hypot(dx, dz);
+        const steps = Math.max(1, Math.ceil(len / ROAD_GRID_CELL));
+
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const cx = Math.round((a[0] + dx * t) / ROAD_GRID_CELL);
+          const cz = Math.round((a[1] + dz * t) / ROAD_GRID_CELL);
+          for (let ox = -cellPad; ox <= cellPad; ox++) {
+            for (let oz = -cellPad; oz <= cellPad; oz++) {
+              blocked.add(`${cx + ox},${cz + oz}`);
+            }
+          }
+        }
+      }
+    }
+
+    return blocked;
+  }
+
+  private static isPointOnRoad(grid: Set<string>, x: number, z: number): boolean {
+    return grid.has(`${Math.round(x / ROAD_GRID_CELL)},${Math.round(z / ROAD_GRID_CELL)}`);
+  }
+
+  private static buildRoadCoreGrid(roads: readonly OsmRoad[]): Set<string> {
+    const core = new Set<string>();
+    for (const road of roads) {
+      if (road.points.length < 2) continue;
+      const coreRadius = Math.max(road.width * 0.5 - 0.35, 1.4);
+      const cellPad = Math.ceil(coreRadius / ROAD_CORE_CELL);
+
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const a = road.points[i];
+        const b = road.points[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const len = Math.hypot(dx, dz);
+        const steps = Math.max(1, Math.ceil(len / ROAD_CORE_CELL));
+
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const cx = Math.round((a[0] + dx * t) / ROAD_CORE_CELL);
+          const cz = Math.round((a[1] + dz * t) / ROAD_CORE_CELL);
+          for (let ox = -cellPad; ox <= cellPad; ox++) {
+            for (let oz = -cellPad; oz <= cellPad; oz++) {
+              core.add(`${cx + ox},${cz + oz}`);
+            }
+          }
+        }
+      }
+    }
+    return core;
+  }
+
+  private static isPointOnRoadCore(grid: Set<string>, x: number, z: number): boolean {
+    return grid.has(`${Math.round(x / ROAD_CORE_CELL)},${Math.round(z / ROAD_CORE_CELL)}`);
+  }
+
+  private static isBeachfrontPaverRoad(road: OsmRoad): boolean {
+    if (BEACHFRONT_PAVER_ROAD_IDS.has(road.id)) return true;
+    if (
+      road.id !== ROUNDABOUT_TO_BEACH_SPLIT_ROAD_ID &&
+      road.name.includes('บางแสนสาย 1') &&
+      road.points.length >= 2
+    ) {
+      const mid = road.points[Math.floor(road.points.length * 0.5)];
+      return mid[1] >= -50;
+    }
+    return false;
+  }
+
+  /**
+   * Renders OSM `landuse=commercial/retail` plazas and `leisure` parks cleanly
+   * above `Y_LAND_BASE` and beneath sidewalks/roads (zero Z-fighting).
+   */
+  private static buildLanduseZonesGeometry(
+    zones: OsmZones | undefined,
+    matSet: WorldMaterialSet,
+    group: THREE.Group,
+    geometries: THREE.BufferGeometry[],
+  ): void {
+    if (!zones) return;
+
+    if (zones.commercial && zones.commercial.length > 0) {
+      const geo = this.mergePolygons(zones.commercial, Y_COMMERCIAL_ZONE, 6.0);
+      if (geo) {
+        const mesh = new THREE.Mesh(geo, matSet.commercialPlaza);
+        mesh.receiveShadow = true;
+        mesh.name = 'OsmCommercialZones';
+        group.add(mesh);
+        geometries.push(geo);
+      }
+    }
+
+    if (zones.leisure && zones.leisure.length > 0) {
+      const geo = this.mergePolygons(zones.leisure, Y_LEISURE_ZONE, 12.0);
+      if (geo) {
+        const mesh = new THREE.Mesh(geo, matSet.leisurePark);
+        mesh.receiveShadow = true;
+        mesh.name = 'OsmLeisureParks';
+        group.add(mesh);
+        geometries.push(geo);
+      }
+    }
+  }
+
+  /**
+   * Builds ALL Bangsaen buildings into 4 cohesive Coastal Shophouse `InstancedMesh` layers
+   * (4 Draw Calls total for locked 60 FPS):
+   * 1) Real OSM building & commercial/tourism way footprints (`data.buildings`)
+   * 2) Real OSM POI nodes (`amenity` cafes/restaurants, `shop`, `tourism` hotels) oriented to nearest street
+   * 3) Procedural Roadside Shophouse Fill (1–3 story pastel/cream Thai coastal shophouses) along empty
+   *    gaps on the shop side of Upper & Lower Bangsaen beachfront roads + Bangsaen Roundabout approach,
+   *    automatically facing the road with a clean pedestrian sidewalk setback.
+   */
+  private static buildCoastalBuildingsAndRoadsideFill(
+    osmBuildings: readonly OsmBuilding[],
+    osmPois: readonly OsmPoi[],
+    roads: readonly OsmRoad[],
+    localCoast: readonly [number, number][],
+    roundabout: { x: number; z: number } | null,
+    roadCoreGrid: Set<string>,
+    matSet: WorldMaterialSet,
+    group: THREE.Group,
+    geometries: THREE.BufferGeometry[],
+  ): number {
+    const variantCount = matSet.shophouseVariants.length;
+    const buckets: THREE.Matrix4[][] = Array.from({ length: variantCount }, () => []);
+    const occupiedCells = new Set<string>();
+
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+
+    const markOccupied = (x: number, z: number, radiusMeters: number): void => {
+      const cell = 6;
+      const pad = Math.max(1, Math.ceil(radiusMeters / cell));
+      const cx = Math.round(x / cell);
+      const cz = Math.round(z / cell);
+      for (let ox = -pad; ox <= pad; ox++) {
+        for (let oz = -pad; oz <= pad; oz++) {
+          occupiedCells.add(`${cx + ox},${cz + oz}`);
+        }
+      }
+    };
+
+    const isOccupied = (x: number, z: number): boolean =>
+      occupiedCells.has(`${Math.round(x / 6)},${Math.round(z / 6)}`);
+
+    const footprintHitsRoad = (
+      bx: number,
+      bz: number,
+      w: number,
+      d: number,
+      rotY: number,
+    ): boolean => {
+      const cos = Math.cos(rotY);
+      const sin = Math.sin(rotY);
+      const hw = w * 0.44;
+      const hd = d * 0.44;
+      if (this.isPointOnRoadCore(roadCoreGrid, bx, bz)) return true;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const lx = sx * hw;
+          const lz = sz * hd;
+          const wx = bx + lx * cos + lz * sin;
+          const wz = bz - lx * sin + lz * cos;
+          if (this.isPointOnRoadCore(roadCoreGrid, wx, wz)) return true;
+        }
+      }
+      return false;
+    };
+
+    const pushBuilding = (
+      x: number,
+      z: number,
+      w: number,
+      h: number,
+      d: number,
+      rotY: number,
+      variantSeed: number,
+    ): void => {
+      pos.set(x, Y_LAND_BASE, z);
+      quat.setFromAxisAngle(yAxis, rotY);
+      scale.set(w, h, d);
+      const idx = Math.abs(Math.floor(variantSeed)) % variantCount;
+      buckets[idx].push(new THREE.Matrix4().compose(pos, quat, scale));
+    };
+
+    // --- Layer 1: Real OSM Building Footprints (including amenity/shop/tourism polygons) ---
+    for (const b of osmBuildings) {
+      const coastX = this.sampleCoastXAtZ(localCoast, b.z);
+      if (b.x < coastX + 18) continue;
+      if (roundabout && Math.hypot(b.x - roundabout.x, b.z - roundabout.z) < 26) continue;
+      if (this.isPointOnRoadCore(roadCoreGrid, b.x, b.z)) continue;
+
+      markOccupied(b.x, b.z, Math.max(b.w, b.d) * 0.42);
+      const seed =
+        b.kind === 'hotel'
+          ? 3
+          : Math.floor(Math.abs(b.x * 0.37 + b.z * 0.71) + (b.h > 9.5 ? 2 : 0));
+      pushBuilding(b.x, b.z, b.w, b.h, b.d, b.rotY, seed);
+    }
+
+    // --- Layer 2: Real OSM POI Nodes (amenity cafes/restaurants, shop, tourism hotels) ---
+    // Find nearest road orientation so POI shophouses align naturally with their street
+    const coastalMajorRoads = roads.filter(
+      (r) =>
+        r.points.length >= 2 &&
+        (r.type === 'secondary' ||
+          r.type === 'tertiary' ||
+          r.type === 'primary' ||
+          r.type === 'residential'),
+    );
+
+    const findNearestRoadYaw = (px: number, pz: number): number => {
+      let bestDistSq = Infinity;
+      let bestYaw = 0;
+      for (const road of coastalMajorRoads) {
+        for (let i = 0; i < road.points.length - 1; i++) {
+          const a = road.points[i];
+          const b = road.points[i + 1];
+          const mx = (a[0] + b[0]) * 0.5;
+          const mz = (a[1] + b[1]) * 0.5;
+          const distSq = (px - mx) * (px - mx) + (pz - mz) * (pz - mz);
+          if (distSq < bestDistSq) {
+            bestDistSq = distSq;
+            bestYaw = Math.atan2(-(b[1] - a[1]), b[0] - a[0]);
+          }
+        }
+      }
+      return bestYaw;
+    };
+
+    for (const poi of osmPois) {
+      const coastX = this.sampleCoastXAtZ(localCoast, poi.z);
+      if (poi.x < coastX + 20) continue;
+      if (roundabout && Math.hypot(poi.x - roundabout.x, poi.z - roundabout.z) < 26) continue;
+      if (isOccupied(poi.x, poi.z)) continue;
+
+      const h1 = this.hash2D(poi.x * 0.83, poi.z * 1.17);
+      const h2 = this.hash2D(poi.z * 0.61, poi.x * 0.97);
+      const isHotel = poi.kind === 'tourism';
+      const w = isHotel ? 12.0 + h1 * 5.0 : 8.5 + h1 * 4.5;
+      const d = isHotel ? 10.0 + h2 * 4.0 : 7.5 + h2 * 3.0;
+      const h = isHotel ? 9.8 + h1 * 4.2 : 4.5 + h2 * 4.6;
+      const rotY = findNearestRoadYaw(poi.x, poi.z);
+
+      if (footprintHitsRoad(poi.x, poi.z, w, d, rotY)) continue;
+      markOccupied(poi.x, poi.z, Math.max(w, d) * 0.45);
+      pushBuilding(poi.x, poi.z, w, h, d, rotY, isHotel ? 3 : Math.floor(h1 * 12));
+    }
+
+    // --- Layer 3: Procedural Roadside Shophouse Fill along Beachfront & Roundabout Frontage ---
+    // Fills empty inland lots along Bangsaen Sai 1 (Upper + Lower/Wonnapha) and Bangsaen Approach
+    // with 1–3 story coastal shophouses facing the road with a clean sidewalk setback.
+    const fillRoadsideFrontage = (
+      road: OsmRoad,
+      sideMode: 'inlandEast' | 'both',
+      minZ: number,
+      maxZ: number,
+      maxDistFromOrigin = Infinity,
+    ): void => {
+      if (road.points.length < 2) return;
+      const SIDEWALK_SETBACK = 3.2; // Clean pedestrian sidewalk between road edge and shopfront
+      const halfRoadW = road.id === 154652978 ? Math.max(road.width * 0.5, 5.5) : road.width * 0.5;
+      const sides = sideMode === 'both' ? [1, -1] : [1];
+
+      for (const sideSign of sides) {
+        let accum = 6.0;
+        for (let i = 0; i < road.points.length - 1; i++) {
+          const a = road.points[i];
+          const b = road.points[i + 1];
+          const dx = b[0] - a[0];
+          const dz = b[1] - a[1];
+          const segLen = Math.hypot(dx, dz);
+          if (segLen < 1) continue;
+
+          const ux = dx / segLen;
+          const uz = dz / segLen;
+          let nx = -uz;
+          let nz = ux;
+          if (sideMode === 'inlandEast') {
+            if (nx < 0) {
+              nx = -nx;
+              nz = -nz;
+            }
+          } else {
+            nx *= sideSign;
+            nz *= sideSign;
+          }
+
+          // Align local +Z facade directly facing the main road (-nx, -nz)
+          const rotY = Math.atan2(-nx, -nz);
+
+          let d = accum;
+          while (d <= segLen) {
+            const rx = a[0] + ux * d;
+            const rz = a[1] + uz * d;
+
+            if (rz >= minZ && rz <= maxZ && Math.hypot(rx, rz) <= maxDistFromOrigin) {
+              const h1 = this.hash2D(rx * 0.67 + sideSign * 7, rz * 0.93);
+              const h2 = this.hash2D(rz * 0.53, rx * 1.21 - sideSign * 5);
+              const h3 = this.hash2D(rx * 1.41, rz * 0.77 + sideSign * 3);
+
+              // Small occasional alleyway / courtyard breathing gap (~12%) for natural urban rhythm
+              if (h3 > 0.12) {
+                const w = 9.2 + h1 * 4.4;
+                const depth = 8.4 + h2 * 3.4;
+                // 1–3 story Bangsaen coastal shophouse / cafe / boutique hotel heights
+                const height =
+                  h3 < 0.34
+                    ? 4.6 + h1 * 1.0 // 1-story beach cafe / stall
+                    : h3 < 0.78
+                      ? 7.6 + h2 * 1.6 // 2-story coastal shophouse
+                      : 10.6 + h1 * 2.2; // 3-story shophouse / guest house
+
+                const centerOffset = halfRoadW + SIDEWALK_SETBACK + depth * 0.5;
+                const bx = rx + nx * centerOffset;
+                const bz = rz + nz * centerOffset;
+
+                const coastX = this.sampleCoastXAtZ(localCoast, bz);
+                const nearRoundabout =
+                  roundabout !== null && Math.hypot(bx - roundabout.x, bz - roundabout.z) < 26.5;
+
+                if (
+                  bx > coastX + 19 &&
+                  !nearRoundabout &&
+                  !isOccupied(bx, bz) &&
+                  !footprintHitsRoad(bx, bz, w, depth, rotY)
+                ) {
+                  markOccupied(bx, bz, Math.min(w, depth) * 0.44);
+                  const variant = height > 10.2 ? 2 + (h2 > 0.5 ? 1 : 0) : Math.floor(h2 * 4);
+                  pushBuilding(bx, bz, w, height, depth, rotY, variant);
+                }
+              }
+            }
+
+            // Tight row-shophouse cadence (~11.5–14.5m center-to-center)
+            const step = 11.8 + this.hash2D(rx * 0.31, rz * 0.49) * 3.2;
+            d += step;
+          }
+          accum = d - segLen;
+        }
+      }
+    };
+
+    // --- Layer 3: Procedural Roadside Shophouse Fill across the entire Bangsaen Coastal District ---
+    // 3A) Primary beachfront shopfronts (`บางแสนสาย 1` Upper + Lower/Wonnapha) & Roundabout Approach
+    // 3B) Secondary coastal district streets (`บางแสนสาย 2`, `บางแสนล่าง ซอย 2..14`, inland blocks
+    //     within 340m of the coast where OSM footprints are sparse) so the opposite side never looks empty.
+    for (const road of roads) {
+      if (road.id === 154652978) {
+        // Lower Bangsaen / Wonnapha beachfront shop side (z = -54..1520)
+        fillRoadsideFrontage(road, 'inlandEast', -54, 1520);
+      } else if (road.id === 36817678) {
+        // Upper Bangsaen beachfront shop side (z = -1450..-102)
+        fillRoadsideFrontage(road, 'inlandEast', -1450, -102);
+      } else if (road.id === 154463462 || road.id === 472743062) {
+        // ถนนลงหาดบางแสน boulevard approaching Bangsaen Roundabout (McDonald's / commercial row)
+        fillRoadsideFrontage(road, 'both', -460, 60, 560);
+      } else if (
+        road.points.length >= 2 &&
+        (road.type === 'secondary' ||
+          road.type === 'tertiary' ||
+          road.type === 'residential' ||
+          road.type === 'unclassified') &&
+        road.id !== 154464422 &&
+        road.id !== 1320610147 &&
+        road.id !== 694840182
+      ) {
+        const mid = road.points[Math.floor(road.points.length * 0.5)];
+        const coastX = this.sampleCoastXAtZ(localCoast, mid[1]);
+        const inlandDist = mid[0] - coastX;
+        if (mid[1] >= -1450 && mid[1] <= 1540 && inlandDist >= 24 && inlandDist <= 340) {
+          fillRoadsideFrontage(road, 'both', -1450, 1540);
+        }
+      }
+    }
+
+    // Build shared unit BoxGeometry anchored at y = 0 (minY = 0, maxY = 1)
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    unitBoxGeo.translate(0, 0.5, 0);
+    geometries.push(unitBoxGeo);
+
+    let totalBuildings = 0;
+    for (let v = 0; v < variantCount; v++) {
+      const matrices = buckets[v];
+      if (matrices.length === 0) continue;
+      const inst = new THREE.InstancedMesh(
+        unitBoxGeo,
+        matSet.shophouseVariants[v],
+        matrices.length,
+      );
+      inst.name = `OsmCoastalShophouses_Style${v + 1}`;
+      inst.castShadow = true;
+      inst.receiveShadow = true;
+      for (let i = 0; i < matrices.length; i++) {
+        inst.setMatrixAt(i, matrices[i]);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.computeBoundingSphere();
+      group.add(inst);
+      totalBuildings += matrices.length;
+    }
+
+    return totalBuildings;
+  }
+
+  /**
+   * Instantiates the user's `street-lamp.glb` along real OSM highway sidewalks,
+   * oriented perpendicular to each road segment with strict intersection/roundabout clearance
+   * and direct live emissive modulation on the GLB's own `LightOn` material.
+   */
+  private static buildStreetlampInstances(
+    roads: readonly OsmRoad[],
+    localCoast: readonly [number, number][],
+    roundabout: { x: number; z: number } | null,
+    roadCoreGrid: Set<string>,
+    mountExternalGlb: (
+      name: string,
+      glbUrl: string,
+      normalizeMode: 'unitBox' | 'unitHeight',
+      keepOriginXZ: boolean,
+      matrices: THREE.Matrix4[],
+      options?: {
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+      },
+    ) => void,
+    onLampEmissiveMaterial: (mat: THREE.MeshStandardMaterial) => void,
+  ): number {
+    const matrices: THREE.Matrix4[] = [];
+    const occupiedCells = new Set<string>();
+
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const yAxis = new THREE.Vector3(0, 1, 0);
+
+    for (const road of roads) {
+      if (road.points.length < 2 || matrices.length >= MAX_STREETLAMP_INSTANCES) continue;
+      // Skip placing lamps inside the roundabout ring itself or tiny junction connectors
+      if (road.id === 154464422 || road.id === 1320610147 || road.id === 694840182) continue;
+
+      const nameLower = road.name.toLowerCase();
+      const isBeachRoad =
+        nameLower.includes('บางแสนสาย 1') ||
+        nameLower.includes('ลงหาดบางแสน') ||
+        nameLower.includes('แสนสุข') ||
+        nameLower.includes('บางแสนสาย 2');
+
+      const midPt = road.points[Math.floor(road.points.length * 0.5)];
+      const nearCoast =
+        localCoast.length > 0 &&
+        Math.abs(midPt[0] - this.sampleCoastXAtZ(localCoast, midPt[1])) < 140;
+
+      const eligible =
+        LAMP_ROAD_TYPES.has(road.type) ||
+        isBeachRoad ||
+        (nearCoast && (road.type === 'residential' || road.type === 'unclassified'));
+
+      if (!eligible) continue;
+
+      const spacing = isBeachRoad || nearCoast ? 32 : 44;
+      const offset = road.width * 0.5 + 1.15;
+      let accum = spacing * 0.5;
+
+      for (let i = 0; i < road.points.length - 1; i++) {
+        if (matrices.length >= MAX_STREETLAMP_INSTANCES) break;
+
+        const a = road.points[i];
+        const b = road.points[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 1) continue;
+
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        let nx = -uz;
+        let nz = ux;
+        // On Lower Bangsaen beachfront road, keep poles neatly on the inland curb (East) away from palms
+        if (road.id === 154652978 && nx < 0) {
+          nx = -nx;
+          nz = -nz;
+        }
+        // Align lamp arm overhang (glTF -Z) straight over the road carriageway
+        const rotY = Math.atan2(nx, nz);
+
+        let d = accum;
+        while (d <= segLen && matrices.length < MAX_STREETLAMP_INSTANCES) {
+          const px = a[0] + ux * d + nx * offset;
+          const pz = a[1] + uz * d + nz * offset;
+          if (roundabout && Math.hypot(px - roundabout.x, pz - roundabout.z) < 25.0) {
+            d += spacing;
+            continue;
+          }
+          // Never place a streetlight inside another road's carriageway / intersection
+          if (this.isPointOnRoadCore(roadCoreGrid, px, pz)) {
+            d += spacing;
+            continue;
+          }
+          const cellKey = `${Math.round(px / 18)},${Math.round(pz / 18)}`;
+          if (!occupiedCells.has(cellKey)) {
+            occupiedCells.add(cellKey);
+            const hRand = this.hash2D(px * 0.7, pz * 1.1);
+            const heightMeters = 7.6 * (0.94 + hRand * 0.12);
+            pos.set(px, Y_SIDEWALK, pz);
+            quat.setFromAxisAngle(yAxis, rotY);
+            scale.setScalar(heightMeters);
+            matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+          }
+          d += spacing;
+        }
+        accum = d - segLen;
+      }
+    }
+
+    mountExternalGlb('OsmStreetLamps_GLB', ENV_MODEL_PATHS.streetLamp, 'unitHeight', true, matrices, {
+      castShadow: false,
+      receiveShadow: true,
+      onPartsLoaded: (parts) => {
+        for (const p of parts) {
+          if (
+            p.material instanceof THREE.MeshStandardMaterial &&
+            (p.material.name.toLowerCase().includes('lighton') ||
+              p.material.emissive.getHex() !== 0x000000)
+          ) {
+            p.material.emissive.setHex(0xffd696);
+            onLampEmissiveMaterial(p.material);
+          }
+        }
+      },
+    });
+
+    return matrices.length;
+  }
+
+  /**
+   * Instantiates the user's realistic coconut palm (`palm-tree.glb`) along BOTH:
+   * 1) Lower Bangsaen / Wonnapha Beachfront (`บางแสนสาย 1`, z = -54..1547) — lush coastal palm
+   *    corridor hugging the seaward edge of the interlocking paver road just like real Bangsaen;
+   * 2) Upper Bangsaen Beachfront (`z = -1450..-58`) along the real OSM coastline.
+   * Every palm has full random Y rotation (0–360°), organic scale (0.85–1.25), and base flush on sand.
+   */
+  private static buildCoastalPalmInstances(
+    localCoast: readonly [number, number][],
+    roads: readonly OsmRoad[],
+    roadClearance: Set<string>,
+    mountExternalGlb: (
+      name: string,
+      glbUrl: string,
+      normalizeMode: 'unitBox' | 'unitHeight',
+      keepOriginXZ: boolean,
+      matrices: THREE.Matrix4[],
+      options?: {
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+      },
+    ) => void,
+  ): number {
+    if (localCoast.length < 2) return 0;
+
+    const matrices: THREE.Matrix4[] = [];
+    const occupiedPalms = new Set<string>();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scale = new THREE.Vector3();
+
+    const BASE_PALM_HEIGHT = 9.4;
+
+    const tryAddPalm = (px: number, pz: number, h1: number, h2: number, h3: number): void => {
+      if (matrices.length >= MAX_PALM_INSTANCES) return;
+      const coastX = this.sampleCoastXAtZ(localCoast, pz);
+      // Keep trunks safely on dry beach sand (never standing in the ocean) and clear of roads
+      if (px < coastX + 3.6) return;
+      if (this.isPointOnRoad(roadClearance, px, pz)) return;
+
+      const cellKey = `${Math.round(px / 3.8)},${Math.round(pz / 3.8)}`;
+      if (occupiedPalms.has(cellKey)) return;
+      occupiedPalms.add(cellKey);
+
+      const scaleFactor = 0.85 + h2 * 0.4; // 0.85 - 1.25 organic height range
+      pos.set(px, Y_BEACH_APRON, pz);
+      euler.set((h1 - 0.5) * 0.11, h3 * Math.PI * 2, (h2 - 0.5) * 0.11, 'YXZ');
+      quat.setFromEuler(euler);
+      scale.setScalar(BASE_PALM_HEIGHT * scaleFactor);
+      matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+    };
+
+    // Layer A: Lush coastal coconut palm corridor along BOTH Upper (`36817678`) and Lower (`154652978`) Bangsaen Sai 1
+    const beachfrontRoads = roads.filter((r) => r.id === 154652978 || r.id === 36817678);
+    for (const beachRoad of beachfrontRoads) {
+      if (beachRoad.points.length < 2) continue;
+      const ROADSIDE_PALM_SPACING = 5.2;
+      const halfRoadW =
+        beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
+      let accum = 2.0;
+
+      for (let i = 0; i < beachRoad.points.length - 1; i++) {
+        if (matrices.length >= MAX_PALM_INSTANCES) break;
+        const a = beachRoad.points[i];
+        const b = beachRoad.points[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.5) continue;
+
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        // Choose perpendicular pointing West (seaward, negative X)
+        let seaX = -uz;
+        let seaZ = ux;
+        if (seaX > 0) {
+          seaX = -seaX;
+          seaZ = -seaZ;
+        }
+
+        let d = accum;
+        while (d <= segLen && matrices.length < MAX_PALM_INSTANCES) {
+          const rx = a[0] + ux * d;
+          const rz = a[1] + uz * d;
+
+          if (rz >= -1450 && rz <= 1550) {
+            const h1 = this.hash2D(rx * 0.73, rz * 1.19);
+            const h2 = this.hash2D(rz * 0.81, rx * 0.57);
+            const h3 = this.hash2D(rx * 1.37, rz * 0.93);
+
+            // Row 1: Lush promenade palms hugging the seaward edge of Bangsaen Sai 1
+            const jitter1 = (h2 - 0.5) * 1.8;
+            const dist1 = halfRoadW + 1.4 + h1 * 2.0;
+            tryAddPalm(
+              rx + seaX * dist1 + ux * jitter1,
+              rz + seaZ * dist1 + uz * jitter1,
+              h1,
+              h2,
+              h3,
+            );
+
+            // Row 2: Secondary beachfront grove cluster shading the beach umbrellas
+            if (h1 > 0.28) {
+              const h4 = this.hash2D(rx * 1.91, rz * 0.43);
+              const dist2 = halfRoadW + 6.2 + h4 * 4.8;
+              const jitter2 = (h3 - 0.5) * 3.0;
+              tryAddPalm(
+                rx + seaX * dist2 + ux * jitter2,
+                rz + seaZ * dist2 + uz * jitter2,
+                h4,
+                h1,
+                h2,
+              );
+            }
+          }
+
+          d += ROADSIDE_PALM_SPACING;
+        }
+        accum = d - segLen;
+      }
+    }
+
+    // Layer B: Additional coastal fill clusters along the real OSM coastline (Upper & Lower Bangsaen)
+    const UPPER_PALM_SPACING = 9.5;
+    let accum = 4.0;
+
+    for (let i = 0; i < localCoast.length - 1; i++) {
+      if (matrices.length >= MAX_PALM_INSTANCES) break;
+
+      const a = localCoast[i];
+      const b = localCoast[i + 1];
+      const maxSegZ = Math.max(a[1], b[1]);
+      const minSegZ = Math.min(a[1], b[1]);
+      if (maxSegZ < -1450 || minSegZ > 1580) continue;
+
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.5) continue;
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      const inX = uz;
+      const inZ = -ux;
+
+      let d = accum;
+      while (d <= segLen && matrices.length < MAX_PALM_INSTANCES) {
+        const baseX = a[0] + ux * d;
+        const baseZ = a[1] + uz * d;
+
+        if (baseZ >= -1450 && baseZ <= 1550) {
+          const h1 = this.hash2D(baseX + 19.3, baseZ - 11.7);
+          const h2 = this.hash2D(baseZ * 0.8 + 7.1, baseX * 0.6);
+          const h3 = this.hash2D(baseX * 1.4 - 5.2, baseZ * 1.1);
+          const inlandDist = 14.5 + h1 * 5.5;
+          const jitterAlong = (h2 - 0.5) * 3.8;
+          tryAddPalm(
+            baseX + inX * inlandDist + ux * jitterAlong,
+            baseZ + inZ * inlandDist + uz * jitterAlong,
+            h1,
+            h2,
+            h3,
+          );
+        }
+
+        d += UPPER_PALM_SPACING;
+      }
+      accum = d - segLen;
+    }
+
+    mountExternalGlb('OsmCoastalPalms_GLB', ENV_MODEL_PATHS.palmTree, 'unitHeight', true, matrices, {
+      castShadow: true,
+      receiveShadow: true,
+    });
+
+    return matrices.length;
+  }
+
+  /**
+   * Instantiates `bangsaen-beach-umbrella.glb` in organized beachfront vendor clusters
+   * directly beneath & seaward of the coconut palm promenade along BOTH Upper Bangsaen
+   * (`36817678`) and Lower Bangsaen / Wonnapha (`154652978`), plus shoreline rows where
+   * the beach is wide — eliminating empty sand deserts at 60 FPS via a single InstancedMesh.
+   */
+  private static buildBeachUmbrellaInstances(
+    localCoast: readonly [number, number][],
+    roads: readonly OsmRoad[],
+    roadClearance: Set<string>,
+    mountExternalGlb: (
+      name: string,
+      glbUrl: string,
+      normalizeMode: 'unitBox' | 'unitHeight',
+      keepOriginXZ: boolean,
+      matrices: THREE.Matrix4[],
+      options?: {
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+      },
+    ) => void,
+  ): number {
+    if (localCoast.length < 2) return 0;
+
+    const matrices: THREE.Matrix4[] = [];
+    const occupiedUmbrellas = new Set<string>();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const euler = new THREE.Euler();
+    const scale = new THREE.Vector3();
+
+    const BASE_UMBRELLA_HEIGHT = 2.52;
+
+    const tryAddUmbrella = (
+      px: number,
+      pz: number,
+      seaFacingYaw: number,
+      h1: number,
+      h2: number,
+    ): void => {
+      if (matrices.length >= MAX_UMBRELLA_INSTANCES) return;
+      const coastX = this.sampleCoastXAtZ(localCoast, pz);
+      // Stay cleanly on dry beach sand (never in the ocean) and clear of all roads
+      if (px < coastX + 5.8) return;
+      if (this.isPointOnRoad(roadClearance, px, pz)) return;
+
+      const cellKey = `${Math.round(px / 2.7)},${Math.round(pz / 2.7)}`;
+      if (occupiedUmbrellas.has(cellKey)) return;
+      occupiedUmbrellas.add(cellKey);
+
+      const scaleFactor = 0.88 + h2 * 0.24;
+      pos.set(px, Y_BEACH_APRON, pz);
+      euler.set(
+        (h1 - 0.5) * 0.07,
+        seaFacingYaw + (h2 - 0.5) * 0.16,
+        (h2 - 0.5) * 0.07,
+        'YXZ',
+      );
+      quat.setFromEuler(euler);
+      scale.setScalar(BASE_UMBRELLA_HEIGHT * scaleFactor);
+      matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+    };
+
+    // Layer A: Promenade-side beach vendor clusters hugging the seaward side of Bangsaen Sai 1 (Upper + Lower)
+    const beachfrontRoads = roads.filter((r) => r.id === 154652978 || r.id === 36817678);
+    const UMBRELLA_SPACING = 3.2;
+    const BLOCK_CYCLE = 48;
+    const BLOCK_FILL = 34;
+
+    for (const beachRoad of beachfrontRoads) {
+      if (beachRoad.points.length < 2 || matrices.length >= MAX_UMBRELLA_INSTANCES) continue;
+      const halfRoadW =
+        beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
+      let totalAlong = 0;
+      let accum = 2.5;
+
+      for (let i = 0; i < beachRoad.points.length - 1; i++) {
+        if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
+        const a = beachRoad.points[i];
+        const b = beachRoad.points[i + 1];
+        const dx = b[0] - a[0];
+        const dz = b[1] - a[1];
+        const segLen = Math.hypot(dx, dz);
+        if (segLen < 0.5) continue;
+
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        let seaX = -uz;
+        let seaZ = ux;
+        if (seaX > 0) {
+          seaX = -seaX;
+          seaZ = -seaZ;
+        }
+        const seaFacingYaw = Math.atan2(seaX, seaZ);
+
+        let d = accum;
+        while (d <= segLen && matrices.length < MAX_UMBRELLA_INSTANCES) {
+          const distPos = totalAlong + d;
+          const rx = a[0] + ux * d;
+          const rz = a[1] + uz * d;
+
+          if (rz >= -1420 && rz <= 1520 && distPos % BLOCK_CYCLE < BLOCK_FILL) {
+            const clusterId = Math.floor(distPos / BLOCK_CYCLE);
+            const rowCount = clusterId % 2 === 0 ? 3 : 2;
+            for (let row = 0; row < rowCount; row++) {
+              if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
+              const h1 = this.hash2D(rx + row * 13.7, rz - row * 29.1);
+              const h2 = this.hash2D(rz * 0.7 + row * 5.3, rx * 0.9);
+              // Sit neatly seaward of the 3m red-grey promenade walkway right under the coconut palms
+              const seaDist = halfRoadW + 5.2 + row * 3.8 + (h1 - 0.5) * 0.6;
+              tryAddUmbrella(
+                rx + seaX * seaDist,
+                rz + seaZ * seaDist,
+                seaFacingYaw,
+                h1,
+                h2,
+              );
+            }
+          }
+
+          d += UMBRELLA_SPACING;
+        }
+        accum = d - segLen;
+        totalAlong += segLen;
+      }
+    }
+
+    // Layer B: Shoreline-side vendor clusters where the beach sand is wide (fills seaward half cleanly)
+    let totalAlong = 0;
+    let accum = 4.0;
+    for (let i = 0; i < localCoast.length - 1; i++) {
+      if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
+
+      const a = localCoast[i];
+      const b = localCoast[i + 1];
+      const maxSegZ = Math.max(a[1], b[1]);
+      const minSegZ = Math.min(a[1], b[1]);
+      if (maxSegZ < -1400 || minSegZ > 1540) continue;
+
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.5) continue;
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      const inX = uz;
+      const inZ = -ux;
+      const seaFacingYaw = Math.atan2(-inX, -inZ);
+
+      let d = accum;
+      while (d <= segLen && matrices.length < MAX_UMBRELLA_INSTANCES) {
+        const distPos = totalAlong + d;
+        const baseX = a[0] + ux * d;
+        const baseZ = a[1] + uz * d;
+
+        if (baseZ >= -1380 && baseZ <= 1520 && (distPos + 14) % BLOCK_CYCLE < 30) {
+          for (const row of [0, 1]) {
+            if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
+            const h1 = this.hash2D(baseX + row * 17.3, baseZ - row * 23.1);
+            const h2 = this.hash2D(baseZ * 0.7 + row * 9.1, baseX * 0.9);
+            const inlandDist = 8.5 + row * 4.0 + (h1 - 0.5) * 0.65;
+            tryAddUmbrella(
+              baseX + inX * inlandDist,
+              baseZ + inZ * inlandDist,
+              seaFacingYaw,
+              h1,
+              h2,
+            );
+          }
+        }
+
+        d += 3.5;
+      }
+      accum = d - segLen;
+      totalAlong += segLen;
+    }
+
+    mountExternalGlb(
+      'OsmBangsaenUmbrellas_GLB',
+      ENV_MODEL_PATHS.beachUmbrella,
+      'unitHeight',
+      false,
+      matrices,
+      { castShadow: true, receiveShadow: true },
+    );
+
+    return matrices.length;
+  }
+
+  /**
+   * Generates decoupled OSM Road (Asphalt + Lower Bangsaen Brick Pavers), Sidewalk,
+   * and Lane-Marking Base Geometries with strict metric 1:1 UVs and zero Z-fighting.
+   */
+  private static buildRoadsAndSidewalksGeometry(
+    roads: readonly OsmRoad[],
+    matSet: WorldMaterialSet,
+    group: THREE.Group,
+    geometries: THREE.BufferGeometry[],
+  ): void {
+    const asphaltBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const paverBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const promenadeBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const sidewalkBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const whiteLineBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const yellowLineBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+
+    for (const road of roads) {
+      if (road.points.length < 2) continue;
+
+      const y = ROAD_Y_BY_TYPE[road.type] ?? -0.013;
+      const halfW =
+        road.id === 154652978 ? Math.max(road.width * 0.5, 5.5) : Math.max(road.width * 0.5, 2.0);
+
+      // Seaside red-grey brick promenade walkway + inland shop sidewalk along Bangsaen Sai 1 (Upper + Lower)
+      if (road.id === 154652978 || road.id === 36817678) {
+        const first = road.points[0];
+        const last = road.points[road.points.length - 1];
+        // Normal of appendPolylineRibbon points left of travel; determine which sign points West (seaward)
+        const dirSign = last[1] - first[1] >= 0 ? 1 : -1;
+        // Seaward brick promenade (3.0m wide) + Inland concrete shop sidewalk (3.4m wide)
+        this.appendPolylineRibbon(
+          promenadeBuf,
+          road.points,
+          1.55,
+          Y_PROMENADE,
+          dirSign * (halfW + 1.45),
+          3.2,
+        );
+        this.appendPolylineRibbon(
+          sidewalkBuf,
+          road.points,
+          1.8,
+          Y_SIDEWALK,
+          -dirSign * (halfW + 1.65),
+          SIDEWALK_TILE_METERS,
+        );
+      }
+
+      // Exact split at the Bangsaen Roundabout -> Beachfront transition (`[87.3, -65.4]`):
+      // Roundabout side stays asphalt; seaward beachfront side switches cleanly to brick pavers.
+      if (
+        road.id === ROUNDABOUT_TO_BEACH_SPLIT_ROAD_ID &&
+        road.points.length > ROUNDABOUT_TO_BEACH_SPLIT_INDEX + 1
+      ) {
+        const paverPts = road.points.slice(0, ROUNDABOUT_TO_BEACH_SPLIT_INDEX + 1);
+        const asphaltPts = road.points.slice(ROUNDABOUT_TO_BEACH_SPLIT_INDEX);
+        this.appendPolylineRibbon(paverBuf, paverPts, halfW, y + 0.001, 0, PAVER_TILE_METERS);
+        this.appendPolylineRibbon(asphaltBuf, asphaltPts, halfW, y, 0, ASPHALT_TILE_METERS);
+        this.appendPolylineRibbon(
+          sidewalkBuf,
+          asphaltPts,
+          halfW + 1.85,
+          Y_SIDEWALK,
+          0,
+          SIDEWALK_TILE_METERS,
+        );
+        continue;
+      }
+
+      const isPaver = this.isBeachfrontPaverRoad(road);
+
+      if (isPaver) {
+        this.appendPolylineRibbon(paverBuf, road.points, halfW, y + 0.001, 0, PAVER_TILE_METERS);
+      } else {
+        this.appendPolylineRibbon(asphaltBuf, road.points, halfW, y, 0, ASPHALT_TILE_METERS);
+      }
+
+      // Concrete sidewalk border flanking primary/secondary/tertiary non-paver roads
+      if (SIDEWALK_ROAD_TYPES.has(road.type) && !isPaver) {
+        this.appendPolylineRibbon(
+          sidewalkBuf,
+          road.points,
+          halfW + 1.85,
+          Y_SIDEWALK,
+          0,
+          SIDEWALK_TILE_METERS,
+        );
+      }
+
+      // On interlocking brick paver beachfront roads, omit harsh yellow highway lines to match Street View
+      if (isPaver) continue;
+
+      const markY = y + 0.004;
+      if (road.width >= 7.5) {
+        const edgeOffset = halfW - 0.32;
+        this.appendPolylineRibbon(whiteLineBuf, road.points, 0.075, markY, -edgeOffset, 4.0);
+        this.appendPolylineRibbon(whiteLineBuf, road.points, 0.075, markY, edgeOffset, 4.0);
+
+        if (road.oneway) {
+          this.appendDashedPolylineRibbon(whiteLineBuf, road.points, 0.08, markY, 0, 4.0, 5.0);
+        } else if (
+          road.type === 'trunk' ||
+          road.type === 'primary' ||
+          road.type === 'secondary'
+        ) {
+          this.appendPolylineRibbon(yellowLineBuf, road.points, 0.065, markY, -0.11, 4.0);
+          this.appendPolylineRibbon(yellowLineBuf, road.points, 0.065, markY, 0.11, 4.0);
+        } else {
+          this.appendDashedPolylineRibbon(yellowLineBuf, road.points, 0.075, markY, 0, 3.5, 4.5);
+        }
+      }
+    }
+
+    if (sidewalkBuf.indices.length > 0) {
+      const swGeo = this.finalizeRibbonGeometry(sidewalkBuf);
+      const swMesh = new THREE.Mesh(swGeo, matSet.sidewalk);
+      swMesh.receiveShadow = true;
+      swMesh.name = 'OsmSidewalks';
+      group.add(swMesh);
+      geometries.push(swGeo);
+    }
+
+    if (promenadeBuf.indices.length > 0) {
+      const promGeo = this.finalizeRibbonGeometry(promenadeBuf);
+      const promMesh = new THREE.Mesh(promGeo, matSet.coastalPromenade);
+      promMesh.receiveShadow = true;
+      promMesh.name = 'OsmCoastalPromenade';
+      group.add(promMesh);
+      geometries.push(promGeo);
+    }
+
+    if (asphaltBuf.indices.length > 0) {
+      const roadGeo = this.finalizeRibbonGeometry(asphaltBuf);
+      const roadMesh = new THREE.Mesh(roadGeo, matSet.asphalt);
+      roadMesh.receiveShadow = true;
+      roadMesh.name = 'OsmRoadsAsphalt';
+      group.add(roadMesh);
+      geometries.push(roadGeo);
+    }
+
+    if (paverBuf.indices.length > 0) {
+      const paverGeo = this.finalizeRibbonGeometry(paverBuf);
+      const paverMesh = new THREE.Mesh(paverGeo, matSet.beachfrontPaver);
+      paverMesh.receiveShadow = true;
+      paverMesh.name = 'OsmRoadsBeachfrontPaver';
+      group.add(paverMesh);
+      geometries.push(paverGeo);
+
+      // Smooth circular paver apron at the Bangsaen Sai 1 / Roundabout exit junction (70.8, -54.0)
+      const cornerGeo = new THREE.CircleGeometry(6.8, 28);
+      cornerGeo.rotateX(-Math.PI / 2);
+      const uvAttr = cornerGeo.getAttribute('uv');
+      const posAttr = cornerGeo.getAttribute('position');
+      for (let i = 0; i < posAttr.count; i++) {
+        uvAttr.setXY(i, posAttr.getX(i) / PAVER_TILE_METERS, posAttr.getZ(i) / PAVER_TILE_METERS);
+      }
+      const cornerMesh = new THREE.Mesh(cornerGeo, matSet.beachfrontPaver);
+      cornerMesh.position.set(70.8, (ROAD_Y_BY_TYPE.tertiary ?? -0.004) + 0.0005, -54.0);
+      cornerMesh.receiveShadow = true;
+      cornerMesh.name = 'OsmBeachfrontCornerApron';
+      group.add(cornerMesh);
+      geometries.push(cornerGeo);
+    }
+
+    if (whiteLineBuf.indices.length > 0) {
+      const whiteGeo = this.finalizeRibbonGeometry(whiteLineBuf);
+      const whiteMesh = new THREE.Mesh(whiteGeo, matSet.roadMarkingWhite);
+      whiteMesh.receiveShadow = true;
+      whiteMesh.name = 'OsmRoadMarkingsWhite';
+      group.add(whiteMesh);
+      geometries.push(whiteGeo);
+    }
+
+    if (yellowLineBuf.indices.length > 0) {
+      const yellowGeo = this.finalizeRibbonGeometry(yellowLineBuf);
+      const yellowMesh = new THREE.Mesh(yellowGeo, matSet.roadMarkingYellow);
+      yellowMesh.receiveShadow = true;
+      yellowMesh.name = 'OsmRoadMarkingsYellow';
+      group.add(yellowMesh);
+      geometries.push(yellowGeo);
+    }
+  }
+
+  /**
+   * Builds mitered continuous road/beach ribbons with true metric UVs
+   * (`u = width / tileMeters`, `v = distance / tileMeters`) so textures never stretch.
+   */
+  private static appendPolylineRibbon(
+    buf: RibbonBuffers,
+    points: readonly [number, number][],
+    halfWidth: number,
+    y: number,
+    lateralOffset: number,
+    uvTileMeters: number,
+  ): void {
+    const n = points.length;
+    if (n < 2) return;
+
+    const baseVertex = buf.positions.length / 3;
+    const uSpan = (halfWidth * 2) / Math.max(uvTileMeters, 0.5);
+    let dist = 0;
+
+    for (let i = 0; i < n; i++) {
+      const curr = points[i];
+      if (i > 0) {
+        dist += Math.hypot(curr[0] - points[i - 1][0], curr[1] - points[i - 1][1]);
+      }
+
+      let nx = 0;
+      let nz = 0;
+      let miterScale = 1;
+
+      if (i === 0) {
+        const dx = points[1][0] - curr[0];
+        const dz = points[1][1] - curr[1];
+        const len = Math.hypot(dx, dz) || 1;
+        nx = -dz / len;
+        nz = dx / len;
+      } else if (i === n - 1) {
+        const dx = curr[0] - points[n - 2][0];
+        const dz = curr[1] - points[n - 2][1];
+        const len = Math.hypot(dx, dz) || 1;
+        nx = -dz / len;
+        nz = dx / len;
+      } else {
+        const dx1 = curr[0] - points[i - 1][0];
+        const dz1 = curr[1] - points[i - 1][1];
+        const len1 = Math.hypot(dx1, dz1) || 1;
+        const n1x = -dz1 / len1;
+        const n1z = dx1 / len1;
+
+        const dx2 = points[i + 1][0] - curr[0];
+        const dz2 = points[i + 1][1] - curr[1];
+        const len2 = Math.hypot(dx2, dz2) || 1;
+        const n2x = -dz2 / len2;
+        const n2z = dx2 / len2;
+
+        const bx = n1x + n2x;
+        const bz = n1z + n2z;
+        const bLen = Math.hypot(bx, bz);
+        if (bLen > 0.001) {
+          nx = bx / bLen;
+          nz = bz / bLen;
+          const dot = nx * n1x + nz * n1z;
+          miterScale = Math.min(1 / Math.max(dot, 0.35), 1.8);
+        } else {
+          nx = n1x;
+          nz = n1z;
+        }
+      }
+
+      const cx = curr[0] + nx * lateralOffset * miterScale;
+      const cz = curr[1] + nz * lateralOffset * miterScale;
+      const offX = nx * halfWidth * miterScale;
+      const offZ = nz * halfWidth * miterScale;
+      const vCoord = dist / Math.max(uvTileMeters, 0.5);
+
+      buf.positions.push(cx - offX, y, cz - offZ);
+      buf.normals.push(0, 1, 0);
+      buf.uvs.push(0, vCoord);
+
+      buf.positions.push(cx + offX, y, cz + offZ);
+      buf.normals.push(0, 1, 0);
+      buf.uvs.push(uSpan, vCoord);
+
+      if (i > 0) {
+        const v0 = baseVertex + (i - 1) * 2;
+        const v1 = v0 + 1;
+        const v2 = baseVertex + i * 2;
+        const v3 = v2 + 1;
+        buf.indices.push(v0, v1, v2);
+        buf.indices.push(v1, v3, v2);
+      }
+    }
+  }
+
+  private static appendDashedPolylineRibbon(
+    buf: RibbonBuffers,
+    points: readonly [number, number][],
+    halfWidth: number,
+    y: number,
+    lateralOffset: number,
+    dashLen: number,
+    gapLen: number,
+  ): void {
+    const cycle = dashLen + gapLen;
+    let phase = 0;
+
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.2) continue;
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      let cursor = 0;
+
+      while (cursor < segLen) {
+        const mod = phase % cycle;
+        if (mod < dashLen) {
+          const run = Math.min(dashLen - mod, segLen - cursor);
+          if (run > 0.35) {
+            const p0: [number, number] = [a[0] + ux * cursor, a[1] + uz * cursor];
+            const p1: [number, number] = [
+              a[0] + ux * (cursor + run),
+              a[1] + uz * (cursor + run),
+            ];
+            this.appendPolylineRibbon(buf, [p0, p1], halfWidth, y, lateralOffset, 4.0);
+          }
+          cursor += run;
+          phase += run;
+        } else {
+          const skip = Math.min(cycle - mod, segLen - cursor);
+          cursor += skip;
+          phase += skip;
+        }
+      }
+    }
+  }
+
+  private static finalizeRibbonGeometry(buf: RibbonBuffers): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(buf.positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(buf.normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(buf.uvs, 2));
+    geo.setIndex(buf.indices);
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
+  private static buildWaterAndBeachGeometry(
+    data: OsmMapData,
+    localCoast: readonly [number, number][],
+    matSet: WorldMaterialSet,
+    group: THREE.Group,
+    geometries: THREE.BufferGeometry[],
+  ): void {
+    if (localCoast.length >= 2) {
+      const westEdge = data.meta.bounds.minX - 4500;
+      const northEdge = Math.min(data.meta.bounds.minZ, localCoast[0][1]) - 3000;
+      const southEdge =
+        Math.max(data.meta.bounds.maxZ, localCoast[localCoast.length - 1][1]) + 3000;
+
+      const seaShape = new THREE.Shape();
+      seaShape.moveTo(westEdge, -northEdge);
+      seaShape.lineTo(localCoast[0][0], -northEdge);
+      for (const [x, z] of localCoast) {
+        seaShape.lineTo(x, -z);
+      }
+      seaShape.lineTo(localCoast[localCoast.length - 1][0], -southEdge);
+      seaShape.lineTo(westEdge, -southEdge);
+      seaShape.closePath();
+
+      const seaGeo = new THREE.ShapeGeometry(seaShape);
+      seaGeo.rotateX(-Math.PI / 2);
+
+      const seaMesh = new THREE.Mesh(seaGeo, matSet.water);
+      seaMesh.position.y = Y_OCEAN;
+      seaMesh.name = 'OsmOceanSea';
+      group.add(seaMesh);
+      geometries.push(seaGeo);
+
+      // Golden sand beach apron meeting the seaward edge of Bangsaen Sai 1 without spilling past the red line
+      const sandRibbonBuf: RibbonBuffers = {
+        positions: [],
+        normals: [],
+        uvs: [],
+        indices: [],
+      };
+      this.appendPolylineRibbon(sandRibbonBuf, localCoast, 22, Y_BEACH_APRON, -15.5, SAND_TILE_METERS);
+
+      // Bridge wider sand stretch on Upper Bangsaen (`36817678`, where road sits 70–105m from coastline)
+      // so zero urban green grass ever peeks between the seaside promenade and the ocean.
+      const upperBeachRoad = data.roads.find((r) => r.id === 36817678);
+      if (upperBeachRoad && upperBeachRoad.points.length >= 2) {
+        const first = upperBeachRoad.points[0];
+        const last = upperBeachRoad.points[upperBeachRoad.points.length - 1];
+        const seaSign = last[1] - first[1] >= 0 ? 1 : -1;
+        this.appendPolylineRibbon(
+          sandRibbonBuf,
+          upperBeachRoad.points,
+          44,
+          Y_BEACH_APRON - 0.001,
+          seaSign * 42,
+          SAND_TILE_METERS,
+        );
+      }
+
+      if (sandRibbonBuf.indices.length > 0) {
+        const coastSandGeo = this.finalizeRibbonGeometry(sandRibbonBuf);
+        const coastSandMesh = new THREE.Mesh(coastSandGeo, matSet.beachSand);
+        coastSandMesh.receiveShadow = true;
+        coastSandMesh.name = 'OsmCoastlineSandApron';
+        group.add(coastSandMesh);
+        geometries.push(coastSandGeo);
+      }
+
+      // Soft feathered alpha-gradient wave-foam ribbon (uvTileMeters === halfWidth*2 => u in [0, 1])
+      const foamBuf: RibbonBuffers = {
+        positions: [],
+        normals: [],
+        uvs: [],
+        indices: [],
+      };
+      this.appendPolylineRibbon(foamBuf, localCoast, 3.2, Y_FOAM, 0.8, 6.4);
+      if (foamBuf.indices.length > 0) {
+        const foamGeo = this.finalizeRibbonGeometry(foamBuf);
+        const foamMesh = new THREE.Mesh(foamGeo, matSet.shorelineFoam);
+        foamMesh.name = 'OsmShorelineFoam';
+        group.add(foamMesh);
+        geometries.push(foamGeo);
+      }
+    }
+
+    // Explicit OSM `natural=beach` polygons with world-space metric UVs
+    const beachGeo = this.mergePolygons(data.beaches, Y_BEACH_POLY, SAND_TILE_METERS);
+    if (beachGeo) {
+      const beachMesh = new THREE.Mesh(beachGeo, matSet.beachSand);
+      beachMesh.receiveShadow = true;
+      beachMesh.name = 'OsmBeaches';
+      group.add(beachMesh);
+      geometries.push(beachGeo);
+    }
+
+    // Inland `natural=water` polygons
+    const waterPolyGeo = this.mergePolygons(data.waters, Y_INLAND_WATER, 16.0);
+    if (waterPolyGeo) {
+      const waterPolyMesh = new THREE.Mesh(waterPolyGeo, matSet.water);
+      waterPolyMesh.name = 'OsmInlandWater';
+      group.add(waterPolyMesh);
+      geometries.push(waterPolyGeo);
+    }
+  }
+
+  private static mergePolygons(
+    polygons: readonly (readonly [number, number][])[],
+    y: number,
+    uvTileMeters: number,
+  ): THREE.BufferGeometry | null {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    const invTile = 1 / Math.max(uvTileMeters, 0.5);
+
+    for (const poly of polygons) {
+      if (poly.length < 3) continue;
+
+      const shape = new THREE.Shape();
+      shape.moveTo(poly[0][0], -poly[0][1]);
+      for (let i = 1; i < poly.length; i++) {
+        shape.lineTo(poly[i][0], -poly[i][1]);
+      }
+      shape.closePath();
+
+      let shapeGeo: THREE.ShapeGeometry;
+      try {
+        shapeGeo = new THREE.ShapeGeometry(shape);
+      } catch {
+        continue;
+      }
+      shapeGeo.rotateX(-Math.PI / 2);
+
+      const posAttr = shapeGeo.getAttribute('position');
+      const idxAttr = shapeGeo.getIndex();
+      if (!posAttr || posAttr.count < 3) {
+        shapeGeo.dispose();
+        continue;
+      }
+
+      const base = positions.length / 3;
+      for (let i = 0; i < posAttr.count; i++) {
+        const px = posAttr.getX(i);
+        const pz = posAttr.getZ(i);
+        positions.push(px, y, pz);
+        normals.push(0, 1, 0);
+        uvs.push(px * invTile, pz * invTile);
+      }
+
+      if (idxAttr) {
+        for (let i = 0; i < idxAttr.count; i++) {
+          indices.push(base + idxAttr.getX(i));
+        }
+      } else {
+        for (let i = 0; i < posAttr.count; i++) {
+          indices.push(base + i);
+        }
+      }
+
+      shapeGeo.dispose();
+    }
+
+    if (indices.length === 0) return null;
+
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    merged.setIndex(indices);
+    merged.computeBoundingSphere();
+    return merged;
+  }
+
+  private static hash2D(x: number, y: number): number {
+    const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  }
+}

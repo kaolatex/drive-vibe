@@ -1,0 +1,722 @@
+import * as THREE from 'three';
+import type { FreeCamInputState } from './Input';
+
+export type CameraMode = 'chase' | 'hood' | 'orbit';
+
+export interface CameraTarget {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  heading: number;
+  velocity: THREE.Vector3;
+  speedKmh: number;
+  hoodOffset: THREE.Vector3;
+}
+
+const CAMERA_MODES: readonly CameraMode[] = ['chase', 'hood', 'orbit'];
+
+// Hero-framed Chase Camera constants (anchored in vehicle local polar frame = zero speed lag)
+const CHASE_BASE_DISTANCE = 5.05;
+const CHASE_HIGH_SPEED_DISTANCE = 5.2;
+const CHASE_BASE_HEIGHT = 1.78;
+const CHASE_HIGH_SPEED_HEIGHT = 1.62;
+const CHASE_BASE_FOV = 56;
+const CHASE_MAX_FOV = 74;
+const CHASE_LOOK_AHEAD = 3.2;
+const CHASE_LOOK_HEIGHT = 0.96;
+
+// Hood, Orbit & Admin Free-Cam constants
+const HOOD_BASE_FOV = 65;
+const HOOD_MAX_FOV = 78;
+const ORBIT_FOV = 54;
+const ADMIN_FOV = 62;
+const MAX_SPEED_REF_KMH = 240;
+
+const ADMIN_DEFAULT_SPEED = 65;
+const ADMIN_MIN_SPEED = 12;
+const ADMIN_MAX_SPEED = 450;
+const ADMIN_BOOST_MULTIPLIER = 3.2;
+
+// Real-time Title Screen cinematic showcase constants
+const TITLE_FOV = 44;
+const TITLE_ORBIT_DISTANCE = 6.2;
+const TITLE_ORBIT_HEIGHT = 1.65;
+const TITLE_TRANSITION_DURATION_SEC = 1.15;
+
+// Free-look & Auto-Recenter tuning (modern driving-game feel)
+const MOUSE_SENSITIVITY_X = 0.0026;
+const MOUSE_SENSITIVITY_Y = 0.0022;
+const AUTO_RECENTER_DELAY_SEC = 1.35;
+const AUTO_RECENTER_MIN_SPEED_KMH = 6.0;
+const AUTO_RECENTER_RAMP_SEC = 0.45;
+
+/**
+ * Modern driving-game camera controller:
+ * - Chase mode anchored directly to vehicle coordinates (eliminates high-speed
+ *   world-space lerp lag) with bounded acceleration spring, subtle high-speed crouch,
+ *   drift-aware yaw trailing, dynamic FOV, and subtle aerodynamic micro-shake.
+ * - Pointer Lock ("NO CURSOR") free-look around the car with natural driving-aware
+ *   auto-recenter after a grace delay (stays put when parked to admire the vehicle).
+ * - Toggleable Hood and Orbit views via C key.
+ */
+export class Camera {
+  public readonly camera: THREE.PerspectiveCamera;
+
+  private modeIndex = 0;
+  private readonly domElement: HTMLElement;
+
+  // Chase dynamic state (local-frame damped, zero world-space trailing lag)
+  private initialized = false;
+  private followYaw = 0;
+  private prevForwardSpeed = 0;
+  private accelSpringOffset = 0;
+  private lateralShiftOffset = 0;
+  private shakeClock = 0;
+
+  // Free-look offset applied smoothly on top of Chase / Hood views
+  private freeLookYaw = 0;
+  private freeLookPitch = 0;
+  private timeSinceMouseMove = AUTO_RECENTER_DELAY_SEC + 1;
+  private pointerLocked = false;
+
+  // Orbit camera state
+  private orbitYaw = Math.PI * 0.22;
+  private orbitPitch = 0.24;
+  private orbitDistance = 5.8;
+  private isDragging = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  // Admin Free-Cam flight state
+  private adminMode = false;
+  private readonly adminPos = new THREE.Vector3(0, 12, 16);
+  private adminYaw = 0;
+  private adminPitch = -0.22;
+  private adminFlySpeed = ADMIN_DEFAULT_SPEED;
+
+  // Real-time Title Screen showcase & smooth transition to Chase Cam
+  private titleShowcaseActive = false;
+  private titleClock = 0;
+  private transitionElapsed = 0;
+  private transitionActive = false;
+  private readonly transitionStartPos = new THREE.Vector3();
+  private readonly transitionStartLook = new THREE.Vector3();
+  private transitionStartFov = TITLE_FOV;
+  private readonly currentLookAt = new THREE.Vector3();
+
+  // Reusable scratch vectors to avoid per-frame GC allocations
+  private readonly desiredPos = new THREE.Vector3();
+  private readonly desiredLookAt = new THREE.Vector3();
+  private readonly forwardVec = new THREE.Vector3();
+  private readonly rightVec = new THREE.Vector3();
+  private readonly worldHoodOffset = new THREE.Vector3();
+  private readonly scratchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+  constructor(domElement: HTMLElement) {
+    this.domElement = domElement;
+    const width = domElement.clientWidth || window.innerWidth;
+    const height = domElement.clientHeight || window.innerHeight;
+
+    this.camera = new THREE.PerspectiveCamera(CHASE_BASE_FOV, width / height, 0.15, 1800);
+    this.camera.position.set(0, CHASE_BASE_HEIGHT, CHASE_BASE_DISTANCE);
+
+    this.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    window.addEventListener('pointermove', this.handlePointerMove);
+    window.addEventListener('pointerup', this.handlePointerUp);
+    this.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
+    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.addEventListener('pointerlockerror', this.handlePointerLockChange);
+  }
+
+  public getMode(): CameraMode {
+    return CAMERA_MODES[this.modeIndex];
+  }
+
+  public snapToHeading(heading: number): void {
+    this.followYaw = heading;
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+  }
+
+  public isTitleShowcase(): boolean {
+    return this.titleShowcaseActive;
+  }
+
+  public isTransitioning(): boolean {
+    return this.transitionActive;
+  }
+
+  /** Enables or disables the real-time Title Screen cinematic showcase orbit. */
+  public setTitleShowcase(enabled: boolean): void {
+    this.titleShowcaseActive = enabled;
+    this.transitionActive = false;
+    if (enabled) {
+      this.adminMode = false;
+      this.isDragging = false;
+      this.exitPointerLock();
+      this.freeLookYaw = 0;
+      this.freeLookPitch = 0;
+    }
+  }
+
+  /**
+   * Smoothly transitions from the live Title Screen camera into Chase Cam behind the car.
+   */
+  public transitionFromTitleToChase(heading: number): void {
+    this.titleShowcaseActive = false;
+    this.adminMode = false;
+    this.modeIndex = 0; // Ensure Chase Cam on PLAY
+    this.followYaw = heading;
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+
+    this.transitionStartPos.copy(this.camera.position);
+    this.transitionStartLook.copy(this.currentLookAt);
+    this.transitionStartFov = this.camera.fov;
+    this.transitionElapsed = 0;
+    this.transitionActive = true;
+  }
+
+  /**
+   * Cinematic slow low-angle orbit around the hero vehicle on the Bangsaen beachfront
+   * with the Bangsaen Roundabout landmark framed cleanly in the background.
+   */
+  public updateTitleShowcase(
+    target: CameraTarget,
+    landmarkPos: THREE.Vector3 | null,
+    dt: number,
+  ): void {
+    const safeDt = Math.max(dt, 1e-4);
+    this.titleClock += safeDt;
+
+    // Orient showcase camera on the opposite side of the car from the roundabout so the
+    // vehicle sits heroically in the foreground with the Bangsaen monument behind it
+    let baseYaw = target.heading + Math.PI * 0.72;
+    if (landmarkPos) {
+      const awayX = target.position.x - landmarkPos.x;
+      const awayZ = target.position.z - landmarkPos.z;
+      if (awayX * awayX + awayZ * awayZ > 4) {
+        baseYaw = Math.atan2(awayX, awayZ) - 0.34;
+      }
+    }
+
+    // Gentle cinematic pan sweep (±18°) + subtle vertical breathing
+    const sweepAngle = baseYaw + Math.sin(this.titleClock * 0.22) * 0.32;
+    const height = TITLE_ORBIT_HEIGHT + Math.sin(this.titleClock * 0.16) * 0.22;
+
+    this.desiredPos.set(
+      target.position.x + Math.sin(sweepAngle) * TITLE_ORBIT_DISTANCE,
+      target.position.y + height,
+      target.position.z + Math.cos(sweepAngle) * TITLE_ORBIT_DISTANCE,
+    );
+
+    // Offset look target slightly to the left of the car so the car sits gracefully on the
+    // right/center-right of the frame, leaving clean negative space for the left Title UI
+    const toCarX = target.position.x - this.desiredPos.x;
+    const toCarZ = target.position.z - this.desiredPos.z;
+    const toCarLen = Math.hypot(toCarX, toCarZ) || 1;
+    // Camera's left vector in XZ plane
+    const camLeftX = toCarZ / toCarLen;
+    const camLeftZ = -toCarX / toCarLen;
+
+    this.desiredLookAt.set(
+      target.position.x + camLeftX * 1.15,
+      target.position.y + 1.05,
+      target.position.z + camLeftZ * 1.15,
+    );
+
+    if (landmarkPos) {
+      this.desiredLookAt.lerp(
+        this.forwardVec.set(landmarkPos.x, 3.2, landmarkPos.z),
+        0.1,
+      );
+    }
+
+    this.camera.position.copy(this.desiredPos);
+    this.currentLookAt.copy(this.desiredLookAt);
+    this.camera.lookAt(this.currentLookAt);
+
+    if (Math.abs(this.camera.fov - TITLE_FOV) > 0.01) {
+      const fovLerp = 1 - Math.exp(-5.0 * safeDt);
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, TITLE_FOV, fovLerp);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public isAdminMode(): boolean {
+    return this.adminMode;
+  }
+
+  public getAdminFlySpeed(): number {
+    return this.adminFlySpeed;
+  }
+
+  public getAdminHeading(): number {
+    return this.adminYaw;
+  }
+
+  public setAdminMode(enabled: boolean): void {
+    if (this.adminMode === enabled) return;
+    this.adminMode = enabled;
+    this.isDragging = false;
+
+    if (enabled) {
+      // Detach seamlessly from the exact current camera position & orientation
+      this.adminPos.copy(this.camera.position);
+      this.adminPos.y = Math.max(this.adminPos.y, 2.0);
+      this.scratchEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      this.adminYaw = this.scratchEuler.y;
+      this.adminPitch = THREE.MathUtils.clamp(this.scratchEuler.x, -1.48, 1.48);
+    }
+  }
+
+  public toggleAdminMode(): boolean {
+    this.setAdminMode(!this.adminMode);
+    return this.adminMode;
+  }
+
+  /** Moves the Admin Free-Cam cleanly above a teleported world position. */
+  public teleportAdminNear(position: THREE.Vector3, heading: number): void {
+    const sin = Math.sin(heading);
+    const cos = Math.cos(heading);
+    this.adminPos.set(position.x + sin * 14, Math.max(position.y + 8, 8), position.z + cos * 14);
+    this.adminYaw = heading;
+    this.adminPitch = -0.35;
+  }
+
+  /** Updates 6-DOF Admin Free-Cam flight (independent of vehicle physics). */
+  public updateAdminFreeCam(input: Readonly<FreeCamInputState>, dt: number): void {
+    const safeDt = Math.max(dt, 1e-4);
+
+    this.scratchEuler.set(this.adminPitch, this.adminYaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.scratchEuler);
+
+    // Local forward (-Z) and right (+X) rotated by full 3D camera orientation
+    this.forwardVec.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    this.rightVec.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
+
+    const speed = this.adminFlySpeed * (input.boost ? ADMIN_BOOST_MULTIPLIER : 1);
+    const step = speed * safeDt;
+
+    if (input.forward !== 0) {
+      this.adminPos.addScaledVector(this.forwardVec, input.forward * step);
+    }
+    if (input.right !== 0) {
+      this.adminPos.addScaledVector(this.rightVec, input.right * step);
+    }
+    if (input.vertical !== 0) {
+      this.adminPos.y += input.vertical * step;
+    }
+
+    // Keep camera above ground/ocean surface and within sensible sky ceiling
+    this.adminPos.y = THREE.MathUtils.clamp(this.adminPos.y, 1.2, 1600);
+    this.camera.position.copy(this.adminPos);
+
+    const fovLerp = 1 - Math.exp(-7.5 * safeDt);
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, ADMIN_FOV, fovLerp);
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public toggleMode(): CameraMode {
+    this.modeIndex = (this.modeIndex + 1) % CAMERA_MODES.length;
+    // Reset free-look offsets cleanly when switching camera perspectives
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+    return this.getMode();
+  }
+
+  public isPointerLocked(): boolean {
+    return this.pointerLocked;
+  }
+
+  public requestPointerLock(): void {
+    if (document.pointerLockElement === this.domElement) return;
+    try {
+      const result = this.domElement.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {
+          // Ignore browser rejection if lock was cancelled immediately
+        });
+      }
+    } catch {
+      // Ignore unsupported pointer lock errors
+    }
+  }
+
+  public exitPointerLock(): void {
+    if (document.pointerLockElement === this.domElement) {
+      document.exitPointerLock();
+    }
+  }
+
+  public togglePointerLock(): void {
+    if (this.pointerLocked) {
+      this.exitPointerLock();
+    } else {
+      this.requestPointerLock();
+    }
+  }
+
+  public resize(width: number, height: number): void {
+    if (height <= 0) return;
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+  }
+
+  public update(target: CameraTarget, dt: number): void {
+    const safeDt = Math.max(dt, 1e-4);
+    const mode = this.getMode();
+    const speedRatio = THREE.MathUtils.clamp(target.speedKmh / MAX_SPEED_REF_KMH, 0, 1);
+
+    if (!this.initialized) {
+      this.followYaw = target.heading;
+      this.prevForwardSpeed = 0;
+      this.initialized = true;
+    }
+
+    // Advance idle timer for free-look auto-recentering
+    this.timeSinceMouseMove += safeDt;
+
+    let targetFov = CHASE_BASE_FOV;
+
+    if (mode === 'chase') {
+      this.updateChase(target, safeDt, speedRatio);
+      // Smooth progressive FOV curve for strong peripheral sense of speed without shrinking the car
+      const fovCurve = Math.pow(speedRatio, 1.15);
+      targetFov = THREE.MathUtils.lerp(CHASE_BASE_FOV, CHASE_MAX_FOV, fovCurve);
+    } else if (mode === 'hood') {
+      this.updateHood(target, safeDt);
+      targetFov = THREE.MathUtils.lerp(HOOD_BASE_FOV, HOOD_MAX_FOV, speedRatio);
+    } else {
+      this.updateOrbit(target);
+      targetFov = ORBIT_FOV;
+    }
+
+    // Smooth cubic ease-in-out swoop from Title Screen camera into Chase Cam on PLAY
+    if (this.transitionActive) {
+      this.transitionElapsed += safeDt;
+      const rawT = THREE.MathUtils.clamp(
+        this.transitionElapsed / TITLE_TRANSITION_DURATION_SEC,
+        0,
+        1,
+      );
+      const ease =
+        rawT < 0.5 ? 4 * rawT * rawT * rawT : 1 - Math.pow(-2 * rawT + 2, 3) / 2;
+
+      this.camera.position.lerpVectors(this.transitionStartPos, this.desiredPos, ease);
+      this.currentLookAt.lerpVectors(this.transitionStartLook, this.desiredLookAt, ease);
+      this.camera.lookAt(this.currentLookAt);
+
+      this.camera.fov = THREE.MathUtils.lerp(this.transitionStartFov, targetFov, ease);
+      this.camera.updateProjectionMatrix();
+
+      if (rawT >= 1) {
+        this.transitionActive = false;
+      }
+      return;
+    }
+
+    this.currentLookAt.copy(this.desiredLookAt);
+
+    const fovLerp = 1 - Math.exp(-7.5 * safeDt);
+    const nextFov = THREE.MathUtils.lerp(this.camera.fov, targetFov, fovLerp);
+    if (Math.abs(nextFov - this.camera.fov) > 0.01) {
+      this.camera.fov = nextFov;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public dispose(): void {
+    this.exitPointerLock();
+    this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    window.removeEventListener('pointermove', this.handlePointerMove);
+    window.removeEventListener('pointerup', this.handlePointerUp);
+    this.domElement.removeEventListener('wheel', this.handleWheel);
+    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
+    document.removeEventListener('pointerlockerror', this.handlePointerLockChange);
+  }
+
+  private updateChase(target: CameraTarget, dt: number, speedRatio: number): void {
+    const forwardX = -Math.sin(target.heading);
+    const forwardZ = -Math.cos(target.heading);
+    const rightX = Math.cos(target.heading);
+    const rightZ = -Math.sin(target.heading);
+
+    const forwardSpeed = target.velocity.x * forwardX + target.velocity.z * forwardZ;
+    const lateralSpeed = target.velocity.x * rightX + target.velocity.z * rightZ;
+    const horizontalSpeed = Math.hypot(target.velocity.x, target.velocity.z);
+
+    // 1. Drift-aware follow yaw: blends heading with travel vector during forward slides
+    let desiredYaw = target.heading;
+    if (horizontalSpeed > 3.5 && forwardSpeed > 1.8) {
+      const travelYaw = Math.atan2(-target.velocity.x, -target.velocity.z);
+      const slipDelta = this.wrapAngle(travelYaw - target.heading);
+      desiredYaw = target.heading + slipDelta * 0.45;
+    }
+
+    // Tighter yaw tracking at speed so the car always feels planted and controllable
+    const yawStiffness = THREE.MathUtils.lerp(6.5, 10.5, speedRatio);
+    const yawAlpha = 1 - Math.exp(-yawStiffness * dt);
+    this.followYaw = this.wrapAngle(
+      this.followYaw + this.wrapAngle(desiredYaw - this.followYaw) * yawAlpha,
+    );
+
+    // 2. Natural driving auto-recenter for free-look offsets
+    this.updateFreeLookRecenter(target.speedKmh, speedRatio, dt);
+
+    // 3. Bounded longitudinal acceleration spring (communicates G-forces without speed lag!)
+    const lonAccel = THREE.MathUtils.clamp((forwardSpeed - this.prevForwardSpeed) / dt, -18, 16);
+    this.prevForwardSpeed = forwardSpeed;
+
+    // Pull back slightly on hard acceleration (+0.52m max), lean forward slightly on braking (-0.24m)
+    const targetAccelOffset = THREE.MathUtils.clamp(lonAccel * 0.042, -0.24, 0.52);
+    const springAlpha = 1 - Math.exp(-6.5 * dt);
+    this.accelSpringOffset = THREE.MathUtils.lerp(
+      this.accelSpringOffset,
+      targetAccelOffset,
+      springAlpha,
+    );
+
+    // Subtle lateral shift during corners/drifts to open sightlines into the turn
+    const targetLateralShift = THREE.MathUtils.clamp(lateralSpeed * 0.032, -0.32, 0.32);
+    this.lateralShiftOffset = THREE.MathUtils.lerp(
+      this.lateralShiftOffset,
+      targetLateralShift,
+      1 - Math.exp(-6.0 * dt),
+    );
+
+    // 4. Compute exact camera coordinates in the vehicle's local spherical frame (ZERO world-space lag)
+    const baseDistance = THREE.MathUtils.lerp(
+      CHASE_BASE_DISTANCE,
+      CHASE_HIGH_SPEED_DISTANCE,
+      speedRatio,
+    );
+    const distance = baseDistance + this.accelSpringOffset;
+
+    // Slightly lower stance at high speed heightens road-rush perception
+    const baseHeight = THREE.MathUtils.lerp(
+      CHASE_BASE_HEIGHT,
+      CHASE_HIGH_SPEED_HEIGHT,
+      speedRatio,
+    );
+    const basePitch = Math.atan2(baseHeight - CHASE_LOOK_HEIGHT, distance);
+    const effectivePitch = THREE.MathUtils.clamp(basePitch + this.freeLookPitch, 0.04, 1.15);
+    const effectiveYaw = this.followYaw + this.freeLookYaw;
+
+    const horizontalDist = Math.cos(effectivePitch) * distance;
+    const verticalOffset = CHASE_LOOK_HEIGHT + Math.sin(effectivePitch) * distance;
+
+    const sinYaw = Math.sin(effectiveYaw);
+    const cosYaw = Math.cos(effectiveYaw);
+    const camRightX = cosYaw;
+    const camRightZ = -sinYaw;
+
+    // Subtle high-speed aerodynamic/road micro-vibration above 100 km/h
+    let shakeX = 0;
+    let shakeY = 0;
+    if (target.speedKmh > 100) {
+      this.shakeClock += dt * (18 + speedRatio * 14);
+      const shakeAmp = Math.pow((target.speedKmh - 100) / 160, 1.5) * 0.018;
+      shakeX = Math.sin(this.shakeClock * 1.7) * shakeAmp * 0.6;
+      shakeY = Math.cos(this.shakeClock * 2.3) * shakeAmp;
+    }
+
+    // Fade lateral corner shift out while user is free-looking around the car
+    const freeLookBlend = THREE.MathUtils.clamp(Math.abs(this.freeLookYaw) / 0.35, 0, 1);
+    const activeLateral = this.lateralShiftOffset * (1 - freeLookBlend);
+
+    this.desiredPos.set(
+      target.position.x + sinYaw * horizontalDist + camRightX * (activeLateral + shakeX),
+      Math.max(0.35, target.position.y + verticalOffset + shakeY),
+      target.position.z + cosYaw * horizontalDist + camRightZ * (activeLateral + shakeX),
+    );
+
+    // Look ahead of the car when behind it; smoothly center look-at on the car when orbiting around it
+    const lookAheadDist = CHASE_LOOK_AHEAD * (1 - freeLookBlend);
+    this.desiredLookAt.set(
+      target.position.x - sinYaw * lookAheadDist,
+      target.position.y + CHASE_LOOK_HEIGHT,
+      target.position.z - cosYaw * lookAheadDist,
+    );
+
+    this.camera.position.copy(this.desiredPos);
+    this.camera.lookAt(this.desiredLookAt);
+  }
+
+  private updateHood(target: CameraTarget, dt: number): void {
+    const speedRatio = THREE.MathUtils.clamp(target.speedKmh / MAX_SPEED_REF_KMH, 0, 1);
+    this.updateFreeLookRecenter(target.speedKmh, speedRatio, dt);
+
+    // Clamp head-look in hood view to natural driver glance range
+    const glanceYaw = THREE.MathUtils.clamp(this.freeLookYaw, -0.95, 0.95);
+    const glancePitch = THREE.MathUtils.clamp(-this.freeLookPitch * 0.45, -0.22, 0.28);
+
+    this.worldHoodOffset.copy(target.hoodOffset).applyQuaternion(target.quaternion);
+    this.desiredPos.copy(target.position).add(this.worldHoodOffset);
+
+    this.forwardVec
+      .set(-Math.sin(glanceYaw), -0.025 + glancePitch, -Math.cos(glanceYaw))
+      .normalize()
+      .applyQuaternion(target.quaternion);
+
+    this.desiredLookAt.copy(this.desiredPos).addScaledVector(this.forwardVec, 24);
+
+    this.camera.position.copy(this.desiredPos);
+    this.camera.lookAt(this.desiredLookAt);
+  }
+
+  private updateOrbit(target: CameraTarget): void {
+    const worldAngle = target.heading + this.orbitYaw;
+    const cosPitch = Math.cos(this.orbitPitch);
+    const sinPitch = Math.sin(this.orbitPitch);
+
+    this.desiredPos.set(
+      target.position.x + Math.sin(worldAngle) * cosPitch * this.orbitDistance,
+      Math.max(0.35, target.position.y + 0.9 + sinPitch * this.orbitDistance),
+      target.position.z + Math.cos(worldAngle) * cosPitch * this.orbitDistance,
+    );
+    this.desiredLookAt.set(
+      target.position.x,
+      target.position.y + 0.85,
+      target.position.z,
+    );
+
+    this.camera.position.copy(this.desiredPos);
+    this.camera.lookAt(this.desiredLookAt);
+  }
+
+  /**
+   * Smoothly pulls free-look angles back behind the vehicle once the player has
+   * stopped moving the mouse for `AUTO_RECENTER_DELAY_SEC` while driving.
+   * When parked (< 6 km/h), holds the user's angle so they can inspect the car freely.
+   */
+  private updateFreeLookRecenter(speedKmh: number, speedRatio: number, dt: number): void {
+    if (speedKmh < AUTO_RECENTER_MIN_SPEED_KMH) {
+      return;
+    }
+
+    const idleElapsed = this.timeSinceMouseMove - AUTO_RECENTER_DELAY_SEC;
+    if (idleElapsed <= 0) {
+      return;
+    }
+
+    // Smooth ease-in ramp so recentering begins gently instead of snapping
+    const ramp = THREE.MathUtils.clamp(idleElapsed / AUTO_RECENTER_RAMP_SEC, 0, 1);
+    const smoothRamp = ramp * ramp * (3 - 2 * ramp);
+    const baseRate = THREE.MathUtils.lerp(2.0, 4.4, speedRatio) * smoothRamp;
+    const alpha = 1 - Math.exp(-baseRate * dt);
+
+    this.freeLookYaw = this.wrapAngle(this.freeLookYaw * (1 - alpha));
+    this.freeLookPitch = this.freeLookPitch * (1 - alpha);
+
+    if (Math.abs(this.freeLookYaw) < 0.001) this.freeLookYaw = 0;
+    if (Math.abs(this.freeLookPitch) < 0.001) this.freeLookPitch = 0;
+  }
+
+  private wrapAngle(angle: number): number {
+    let a = angle;
+    while (a > Math.PI) a -= Math.PI * 2;
+    while (a < -Math.PI) a += Math.PI * 2;
+    return a;
+  }
+
+  private readonly handlePointerLockChange = (): void => {
+    this.pointerLocked = document.pointerLockElement === this.domElement;
+    this.isDragging = false;
+  };
+
+  private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (this.titleShowcaseActive || this.pointerLocked) return;
+    if (!this.adminMode && this.getMode() !== 'orbit' && this.getMode() !== 'chase') return;
+    if (event.button !== 0) return;
+
+    this.isDragging = true;
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+  };
+
+  private readonly handlePointerMove = (event: PointerEvent): void => {
+    const mode = this.getMode();
+
+    if (this.pointerLocked) {
+      const dx = event.movementX;
+      const dy = event.movementY;
+      if (dx === 0 && dy === 0) return;
+
+      if (this.adminMode) {
+        this.adminYaw = this.wrapAngle(this.adminYaw - dx * MOUSE_SENSITIVITY_X);
+        this.adminPitch = THREE.MathUtils.clamp(
+          this.adminPitch - dy * MOUSE_SENSITIVITY_Y,
+          -1.48,
+          1.48,
+        );
+        return;
+      }
+
+      if (mode === 'orbit') {
+        this.orbitYaw = this.wrapAngle(this.orbitYaw - dx * MOUSE_SENSITIVITY_X);
+        this.orbitPitch = THREE.MathUtils.clamp(
+          this.orbitPitch + dy * MOUSE_SENSITIVITY_Y,
+          0.05,
+          1.2,
+        );
+      } else {
+        this.freeLookYaw = this.wrapAngle(this.freeLookYaw - dx * MOUSE_SENSITIVITY_X);
+        this.freeLookPitch = THREE.MathUtils.clamp(
+          this.freeLookPitch + dy * MOUSE_SENSITIVITY_Y,
+          -0.14,
+          0.95,
+        );
+        this.timeSinceMouseMove = 0;
+      }
+      return;
+    }
+
+    if (!this.isDragging) return;
+    const dx = event.clientX - this.lastPointerX;
+    const dy = event.clientY - this.lastPointerY;
+    this.lastPointerX = event.clientX;
+    this.lastPointerY = event.clientY;
+
+    if (this.adminMode) {
+      this.adminYaw = this.wrapAngle(this.adminYaw - dx * 0.0045);
+      this.adminPitch = THREE.MathUtils.clamp(this.adminPitch - dy * 0.004, -1.48, 1.48);
+      return;
+    }
+
+    if (mode === 'orbit') {
+      this.orbitYaw = this.wrapAngle(this.orbitYaw - dx * 0.006);
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.005, 0.05, 1.2);
+    } else if (mode === 'chase') {
+      this.freeLookYaw = this.wrapAngle(this.freeLookYaw - dx * 0.0055);
+      this.freeLookPitch = THREE.MathUtils.clamp(this.freeLookPitch + dy * 0.0045, -0.14, 0.95);
+      this.timeSinceMouseMove = 0;
+    }
+  };
+
+  private readonly handlePointerUp = (): void => {
+    this.isDragging = false;
+  };
+
+  private readonly handleWheel = (event: WheelEvent): void => {
+    if (this.adminMode) {
+      // Mouse wheel scales Admin Free-Cam flight speed smoothly (scroll up = faster)
+      const factor = event.deltaY < 0 ? 1.16 : 1 / 1.16;
+      this.adminFlySpeed = THREE.MathUtils.clamp(
+        this.adminFlySpeed * factor,
+        ADMIN_MIN_SPEED,
+        ADMIN_MAX_SPEED,
+      );
+      return;
+    }
+
+    if (this.getMode() !== 'orbit') return;
+    this.orbitDistance = THREE.MathUtils.clamp(
+      this.orbitDistance + event.deltaY * 0.004,
+      3.5,
+      14.0,
+    );
+  };
+}
