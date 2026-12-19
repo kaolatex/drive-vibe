@@ -1165,8 +1165,13 @@ export class OsmMapBuilder {
       accum = d - segLen;
     }
 
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+        navigator.maxTouchPoints > 1);
+
     mountExternalGlb('OsmCoastalPalms_GLB', ENV_MODEL_PATHS.palmTree, 'unitHeight', true, matrices, {
-      castShadow: true,
+      castShadow: !isTouchDevice,
       receiveShadow: true,
     });
 
@@ -1352,13 +1357,14 @@ export class OsmMapBuilder {
       totalAlong += segLen;
     }
 
+    // Disable shadow casting on 2,400+ small beach umbrellas to slash shadow-map fill rate (especially iPad Safari)
     mountExternalGlb(
       'OsmBangsaenUmbrellas_GLB',
       ENV_MODEL_PATHS.beachUmbrella,
       'unitHeight',
       false,
       matrices,
-      { castShadow: true, receiveShadow: true },
+      { castShadow: false, receiveShadow: true },
     );
 
     return matrices.length;

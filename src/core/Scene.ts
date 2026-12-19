@@ -24,6 +24,7 @@ interface GraphicsQualityProfile {
   readonly shadowsEnabled: boolean;
   readonly shadowMapSize: number;
   readonly bloomEnabled: boolean;
+  readonly msaaSamples: number;
 }
 
 const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
@@ -33,6 +34,7 @@ const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
     shadowsEnabled: false,
     shadowMapSize: 512,
     bloomEnabled: false,
+    msaaSamples: 0,
   },
   med: {
     maxPixelRatio: 1.35,
@@ -40,6 +42,7 @@ const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
     shadowsEnabled: true,
     shadowMapSize: 1024,
     bloomEnabled: true,
+    msaaSamples: 0,
   },
   high: {
     maxPixelRatio: 2.0,
@@ -47,8 +50,17 @@ const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
     shadowsEnabled: true,
     shadowMapSize: 2048,
     bloomEnabled: true,
+    msaaSamples: 4,
   },
 };
+
+function detectDefaultGraphicsQuality(): GraphicsQuality {
+  if (typeof window === 'undefined') return 'high';
+  const coarsePointer =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  const isTouch = coarsePointer || navigator.maxTouchPoints > 1;
+  return isTouch ? 'med' : 'high';
+}
 
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
@@ -130,7 +142,7 @@ export class Scene {
   public readonly renderer: THREE.WebGLRenderer;
 
   private activePreset: LightingPreset;
-  private graphicsQuality: GraphicsQuality = 'high';
+  private graphicsQuality: GraphicsQuality = detectDefaultGraphicsQuality();
   private readonly activeSunOffset = new THREE.Vector3();
   private readonly fog: THREE.FogExp2;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -176,15 +188,18 @@ export class Scene {
     this.viewportWidth = container.clientWidth || window.innerWidth;
     this.viewportHeight = container.clientHeight || window.innerHeight;
 
+    const profile = GRAPHICS_PROFILES[this.graphicsQuality];
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: profile.msaaSamples > 0,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(
+      Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio) * profile.renderScale,
+    );
     this.renderer.setSize(this.viewportWidth, this.viewportHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.activePreset.exposure;
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.enabled = profile.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -217,8 +232,8 @@ export class Scene {
       this.activePreset.sunIntensity,
     );
     this.sunLight.position.copy(this.activeSunOffset);
-    this.sunLight.castShadow = true;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.castShadow = profile.shadowsEnabled;
+    this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     this.sunLight.shadow.camera.near = 5;
     this.sunLight.shadow.camera.far = 260;
     this.sunLight.shadow.camera.left = -SHADOW_RANGE;
@@ -446,9 +461,10 @@ export class Scene {
     const width = Math.max(1, Math.floor(this.viewportWidth * pixelRatio));
     const height = Math.max(1, Math.floor(this.viewportHeight * pixelRatio));
 
+    const activeProfile = GRAPHICS_PROFILES[this.graphicsQuality];
     this.composerTarget = new THREE.WebGLRenderTarget(width, height, {
       type: THREE.HalfFloatType,
-      samples: 4,
+      samples: activeProfile.msaaSamples,
     });
 
     this.composer = new EffectComposer(this.renderer, this.composerTarget);
