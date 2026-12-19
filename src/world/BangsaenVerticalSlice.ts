@@ -289,11 +289,10 @@ export class BangsaenVerticalSlice {
             scale.set(stallLen * 0.78, 0.88, 0.72);
             stallCounterMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
-            // Sloped Thai striped canvas canopy resting squarely ON TOP of the 4 poles (zero float!)
-            euler.set(0.14, faceYaw, 0, 'YXZ');
-            quat.setFromEuler(euler);
-            pos.set(sx, poleH + 0.05, sz);
-            scale.set(stallLen + 0.35, 0.14, stallDepth + 0.4);
+            // Pitched Thai striped canvas tent roof with hanging valance resting squarely ON TOP of all 4 poles
+            quat.setFromAxisAngle(yAxis, faceYaw);
+            pos.set(sx, poleH, sz);
+            scale.set(stallLen + 0.45, 1, stallDepth + 0.45);
             const paletteIdx = (idx + (flank.faceSign > 0 ? 0 : 1) + Math.floor(h2 * 3)) % 3;
             stallCanopyBuckets[paletteIdx].push(new THREE.Matrix4().compose(pos, quat, scale));
             stallCount++;
@@ -497,7 +496,7 @@ export class BangsaenVerticalSlice {
       true,
     );
 
-    const canopyGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const canopyGeo = trackGeo(this.createThaiTentCanopyGeometry());
     const canopyPalettes: readonly [string, string][] = [
       ['#1866a3', '#f4f6f8'], // Classic Thai blue-white canvas tent
       ['#c2463a', '#f7f3eb'], // Street-food red-cream awning
@@ -507,7 +506,9 @@ export class BangsaenVerticalSlice {
       const tex = trackTex(
         this.createAwningStripeTexture(canopyPalettes[c][0], canopyPalettes[c][1], maxAnisotropy),
       );
-      const mat = trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 }));
+      const mat = trackMat(
+        new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, side: THREE.DoubleSide }),
+      );
       this.mountInstanced(
         `SliceThaiStallCanopy_${c + 1}`,
         canopyGeo,
@@ -529,10 +530,10 @@ export class BangsaenVerticalSlice {
 
     const rockGeo = trackGeo(this.createDisplacedBoulderGeometry());
     const rockMatDark = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x5c6268, roughness: 0.92, metalness: 0.04 }),
+      new THREE.MeshStandardMaterial({ color: 0x707274, roughness: 0.92, metalness: 0.02 }),
     );
     const rockMatWarm = trackMat(
-      new THREE.MeshStandardMaterial({ color: 0x76746e, roughness: 0.9, metalness: 0.03 }),
+      new THREE.MeshStandardMaterial({ color: 0x878176, roughness: 0.9, metalness: 0.02 }),
     );
     this.mountInstanced('SliceWonnaphaRocksDark', rockGeo, rockMatDark, rockMatricesA, group, false, true);
     this.mountInstanced('SliceWonnaphaRocksWarm', rockGeo, rockMatWarm, rockMatricesB, group, false, true);
@@ -564,8 +565,8 @@ export class BangsaenVerticalSlice {
     // =========================================================================
     // PART 5: GROUNDED THAI / ENGLISH DIRECTIONAL ROAD & BEACH SIGNAGE
     // =========================================================================
-    const poleGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.055, 3.4, 8));
-    poleGeo.translate(0, 1.7, 0);
+    const poleGeo = trackGeo(new THREE.CylinderGeometry(0.045, 0.052, 1.0, 8));
+    poleGeo.translate(0, 0.5, 0);
     const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc2c6ca, roughness: 0.45, metalness: 0.65 }));
     const boardSideMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd0d4d8, roughness: 0.55, metalness: 0.4 }));
 
@@ -583,7 +584,16 @@ export class BangsaenVerticalSlice {
       const signGroup = new THREE.Group();
       signGroup.position.set(x, 0, z);
       signGroup.rotation.y = rotY;
-      signGroup.add(new THREE.Mesh(poleGeo, poleMat));
+
+      // Twin side steel legs terminating cleanly at the bottom edge of the sign board (zero text obstruction!)
+      const legHeight = Math.max(0.5, y - h * 0.5 + 0.02);
+      const legOffset = w * 0.34;
+      for (const sx of [-legOffset, legOffset]) {
+        const leg = new THREE.Mesh(poleGeo, poleMat);
+        leg.position.set(sx, 0, 0);
+        leg.scale.set(1, legHeight, 1);
+        signGroup.add(leg);
+      }
 
       const tex = trackTex(this.createThaiSignTexture(title, subtitle, bg, '#f4f7fa', maxAnisotropy));
       const boardGeo = trackGeo(new THREE.BoxGeometry(w, h, 0.08));
@@ -779,17 +789,93 @@ export class BangsaenVerticalSlice {
     return geo;
   }
 
+  /**
+   * Builds a pitched Thai market tent canopy (unit X/Z footprint `[-0.5..0.5]`) with a 0.55m
+   * four-slope pyramid roof and a 0.28m draped fabric valance skirt resting squarely on the 4 poles.
+   */
+  private static createThaiTentCanopyGeometry(): THREE.BufferGeometry {
+    const positions: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+
+    const addTri = (
+      ax: number,
+      ay: number,
+      az: number,
+      au: number,
+      av: number,
+      bx: number,
+      by: number,
+      bz: number,
+      bu: number,
+      bv: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      cu: number,
+      cv: number,
+    ): void => {
+      const base = positions.length / 3;
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      uvs.push(au, av, bu, bv, cu, cv);
+      indices.push(base, base + 1, base + 2);
+    };
+
+    const addQuad = (
+      ax: number,
+      ay: number,
+      az: number,
+      bx: number,
+      by: number,
+      bz: number,
+      cx: number,
+      cy: number,
+      cz: number,
+      dx: number,
+      dy: number,
+      dz: number,
+    ): void => {
+      addTri(ax, ay, az, 0, 1, bx, by, bz, 1, 1, cx, cy, cz, 1, 0);
+      addTri(ax, ay, az, 0, 1, cx, cy, cz, 1, 0, dx, dy, dz, 0, 0);
+    };
+
+    const peakY = 0.56;
+    const eaveY = 0.02;
+    const skirtY = -0.26;
+    const h = 0.5;
+
+    // 4 pitched tent roof slopes meeting at center peak (0, peakY, 0)
+    addTri(-h, eaveY, h, 0, 0, h, eaveY, h, 1, 0, 0, peakY, 0, 0.5, 1);
+    addTri(h, eaveY, h, 0, 0, h, eaveY, -h, 1, 0, 0, peakY, 0, 0.5, 1);
+    addTri(h, eaveY, -h, 0, 0, -h, eaveY, -h, 1, 0, 0, peakY, 0, 0.5, 1);
+    addTri(-h, eaveY, -h, 0, 0, -h, eaveY, h, 1, 0, 0, peakY, 0, 0.5, 1);
+
+    // 4 vertical draped valance skirts around the eave perimeter
+    addQuad(-h, eaveY, h, h, eaveY, h, h, skirtY, h, -h, skirtY, h);
+    addQuad(h, eaveY, h, h, eaveY, -h, h, skirtY, -h, h, skirtY, h);
+    addQuad(h, eaveY, -h, -h, eaveY, -h, -h, skirtY, -h, h, skirtY, -h);
+    addQuad(-h, eaveY, -h, -h, eaveY, h, -h, skirtY, h, -h, skirtY, -h);
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
   private static createDisplacedBoulderGeometry(): THREE.BufferGeometry {
-    const geo = new THREE.IcosahedronGeometry(1, 1);
+    const geo = new THREE.IcosahedronGeometry(1, 2);
     const pos = geo.getAttribute('position');
     for (let i = 0; i < pos.count; i++) {
       const vx = pos.getX(i);
       const vy = pos.getY(i);
       const vz = pos.getZ(i);
       const n =
-        0.82 +
-        Math.sin(vx * 3.7 + vy * 2.3) * 0.14 +
-        Math.cos(vz * 4.1 - vx * 1.9) * 0.12;
+        0.86 +
+        Math.sin(vx * 3.1 + vy * 2.1) * 0.1 +
+        Math.cos(vz * 3.5 - vx * 1.7) * 0.08;
       pos.setXYZ(i, vx * n, vy * n, vz * n);
     }
     geo.computeVertexNormals();

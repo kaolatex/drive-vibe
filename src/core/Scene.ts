@@ -398,6 +398,9 @@ export class Scene {
   }
 
   public render(camera: THREE.Camera): void {
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
+
     if (!this.composer) {
       this.initPostProcessing(camera);
     }
