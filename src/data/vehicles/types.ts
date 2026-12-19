@@ -43,6 +43,11 @@ export interface VehicleModelConfig {
     y: number;
     z: number;
   };
+  /** Optional chase camera distance & height override (e.g., closer framing for motorcycles) */
+  chaseCameraOffset?: {
+    distance: number;
+    height: number;
+  };
 }
 
 export interface VehiclePhysicsConfig {
@@ -82,6 +87,8 @@ export interface VehiclePhysicsConfig {
   upshiftRpm: number;
   /** Automatic downshift RPM threshold */
   downshiftRpm: number;
+  /** Optional inward cornering lean angle in degrees for 2-wheel motorcycles (e.g., 34–40°) */
+  maxLeanAngleDeg?: number;
 }
 
 export interface VehicleAudioSamples {

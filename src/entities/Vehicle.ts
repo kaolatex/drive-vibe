@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CameraTarget } from '../core/Camera';
 import type { InputState } from '../core/Input';
@@ -43,6 +44,7 @@ export class Vehicle {
   private mappedWheels: MappedWheel[] = [];
   private taillightMaterials: THREE.MeshStandardMaterial[] = [];
   private currentTaillightIntensity = TAILLIGHT_IDLE_INTENSITY;
+  private smoothedLeanAngle = 0;
   private disposed = false;
 
   // Reusable objects for zero-allocation per-frame camera/audio updates
@@ -81,6 +83,8 @@ export class Vehicle {
       velocity: state.velocity,
       speedKmh: state.speedKmh,
       hoodOffset: new THREE.Vector3(hoodCfg.x, hoodCfg.y, hoodCfg.z),
+      chaseDistance: config.model.chaseCameraOffset?.distance,
+      chaseHeight: config.model.chaseCameraOffset?.height,
     };
 
     // Mount the simple box placeholder immediately so rendering never stalls or crashes
@@ -142,8 +146,24 @@ export class Vehicle {
     this.root.position.copy(state.position);
     this.root.rotation.set(0, state.heading, 0);
 
-    // Apply subtle pitch (squat/dive) and roll (cornering weight transfer) to chassis
-    this.bodyGroup.rotation.set(state.pitchAngle, 0, state.rollAngle);
+    // Apply pitch (squat/dive) and either motorcycle inward lean or 4-wheel car roll
+    const maxLeanDeg = this.config.physics.maxLeanAngleDeg;
+    if (maxLeanDeg && maxLeanDeg > 0) {
+      const maxLeanRad = THREE.MathUtils.degToRad(maxLeanDeg);
+      const speedFactor = THREE.MathUtils.clamp((state.speedKmh - 4) / 68, 0, 1);
+      const steerNorm = THREE.MathUtils.clamp(
+        state.steerAngle / Math.max(THREE.MathUtils.degToRad(this.config.physics.maxSteerAngleDeg), 0.1),
+        -1,
+        1,
+      );
+      // Positive steerAngle turns left (+heading) -> lean left (+Z roll when facing -Z)
+      const targetLean = steerNorm * speedFactor * maxLeanRad;
+      const leanAlpha = 1 - Math.exp(-8.5 * dt);
+      this.smoothedLeanAngle = THREE.MathUtils.lerp(this.smoothedLeanAngle, targetLean, leanAlpha);
+      this.bodyGroup.rotation.set(state.pitchAngle * 0.85, 0, this.smoothedLeanAngle);
+    } else {
+      this.bodyGroup.rotation.set(state.pitchAngle, 0, state.rollAngle);
+    }
 
     // Animate mapped wheels (steering on front pivot, rolling spin on all 4)
     for (const wheel of this.mappedWheels) {
@@ -210,7 +230,15 @@ export class Vehicle {
       }
 
       const loader = new GLTFLoader();
-      const gltf = await loader.parseAsync(arrayBuffer, '');
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('/draco/');
+      loader.setDRACOLoader(dracoLoader);
+      let gltf;
+      try {
+        gltf = await loader.parseAsync(arrayBuffer, '');
+      } finally {
+        dracoLoader.dispose();
+      }
 
       // Guard against async race if this Vehicle was disposed while parsing
       if (this.disposed) {
@@ -263,10 +291,12 @@ export class Vehicle {
     ];
 
     const mapped: MappedWheel[] = [];
+    const seenNodes = new Set<THREE.Object3D>();
 
     for (const entry of entries) {
       const node = this.findNodeByName(modelRoot, entry.name);
-      if (!node) continue;
+      if (!node || seenNodes.has(node)) continue;
+      seenNodes.add(node);
 
       if (entry.steerable && node.parent) {
         const pivot = new THREE.Group();

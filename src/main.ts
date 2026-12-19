@@ -372,6 +372,7 @@ function bootstrap(): void {
     window as unknown as {
       __DRIVE_VIBE_QA__?: {
         play: () => void;
+        switchVehicle: (vehicleId: string) => void;
         teleport: (x: number, z: number, headingRad: number) => void;
         setAerialCamera: (x: number, y: number, z: number, yaw: number, pitch: number) => void;
         exitAerialCamera: () => void;
@@ -383,6 +384,8 @@ function bootstrap(): void {
           geometries: number;
           textures: number;
           screenMode: ScreenMode;
+          vehicleId: string;
+          modelStatus: string;
           pos: { x: number; y: number; z: number };
           heading: number;
           speedKmh: number;
@@ -392,6 +395,9 @@ function bootstrap(): void {
   ).__DRIVE_VIBE_QA__ = {
     play: () => {
       enterPlayingMode();
+    },
+    switchVehicle: (vehicleId: string) => {
+      switchVehicle(vehicleId);
     },
     teleport: (x: number, z: number, headingRad: number) => {
       const dest = new THREE.Vector3(x, 0, z);
@@ -420,6 +426,8 @@ function bootstrap(): void {
         geometries: info.memory.geometries,
         textures: info.memory.textures,
         screenMode,
+        vehicleId: activeVehicle.config.id,
+        modelStatus: activeVehicle.getModelStatus(),
         pos: {
           x: Math.round(phys.position.x * 100) / 100,
           y: Math.round(phys.position.y * 100) / 100,

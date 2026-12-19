@@ -1,3 +1,4 @@
+import { bmwS1000rr } from './bmwS1000rr';
 import { defaultCar } from './defaultCar';
 import { gtrR35 } from './gtrR35';
 import type { VehicleConfig } from './types';
@@ -18,6 +19,7 @@ export const DEFAULT_VEHICLE_ID = gtrR35.id;
 
 const vehicleRegistry = new Map<string, VehicleConfig>([
   [gtrR35.id, gtrR35],
+  [bmwS1000rr.id, bmwS1000rr],
   [defaultCar.id, defaultCar],
 ]);
 

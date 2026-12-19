@@ -72,9 +72,12 @@ export class HUD {
   private readonly titleSettingsBtn: HTMLButtonElement;
   private readonly titleVehicleNameEl: HTMLElement;
   private readonly titleVehicleMetaEl: HTMLElement;
+  private readonly titleVehicleGroupEl: HTMLElement;
 
   // Minimal In-Game HUD elements
   private readonly inGameLayerEl: HTMLElement;
+  private readonly vehicleCycleBtn: HTMLButtonElement;
+  private readonly vehicleCycleLabelEl: HTMLElement;
   private readonly settingsTriggerBtn: HTMLButtonElement;
   private readonly adminPillEl: HTMLElement;
   private readonly speedValueEl: HTMLElement;
@@ -98,7 +101,9 @@ export class HUD {
   private readonly adminModeBtn: HTMLButtonElement;
   private readonly mobileGuiBtn: HTMLButtonElement;
 
+  private readonly vehicleIds: string[] = [];
   private readonly vehicleButtonMap = new Map<string, HTMLButtonElement>();
+  private readonly titleVehicleButtonMap = new Map<string, HTMLButtonElement>();
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
 
@@ -173,6 +178,7 @@ export class HUD {
           <span class="title-showcase-kicker">SHOWCASE VEHICLE</span>
           <span class="title-showcase-name" data-ui="title-vehicle-name">—</span>
           <span class="title-showcase-meta" data-ui="title-vehicle-meta">—</span>
+          <div class="title-vehicle-pills" data-ui="title-vehicles" role="group" aria-label="Quick select showcase vehicle"></div>
         </div>
 
         <div class="title-version">${APP_VERSION_LABEL}</div>
@@ -182,6 +188,16 @@ export class HUD {
       <div class="hud-overlay" data-ui="ingame-hud" hidden>
         <div class="hud-top-right">
           <div class="hud-admin-pill" data-ui="admin-pill" hidden>ADMIN FLY · F TO EXIT</div>
+          <button
+            type="button"
+            class="hud-vehicle-btn"
+            data-ui="vehicle-cycle"
+            aria-label="Switch Vehicle"
+            title="Switch Vehicle (Click to cycle)"
+          >
+            <span class="hud-vehicle-label" data-ui="vehicle-cycle-label">—</span>
+            <span class="hud-vehicle-swap" aria-hidden="true">⇄</span>
+          </button>
           <button
             type="button"
             class="hud-settings-btn"
@@ -321,8 +337,11 @@ export class HUD {
     this.titleSettingsBtn = this.query('[data-ui="title-settings-btn"]') as HTMLButtonElement;
     this.titleVehicleNameEl = this.query('[data-ui="title-vehicle-name"]');
     this.titleVehicleMetaEl = this.query('[data-ui="title-vehicle-meta"]');
+    this.titleVehicleGroupEl = this.query('[data-ui="title-vehicles"]');
 
     this.inGameLayerEl = this.query('[data-ui="ingame-hud"]');
+    this.vehicleCycleBtn = this.query('[data-ui="vehicle-cycle"]') as HTMLButtonElement;
+    this.vehicleCycleLabelEl = this.query('[data-ui="vehicle-cycle-label"]');
     this.settingsTriggerBtn = this.query('[data-ui="settings-trigger"]') as HTMLButtonElement;
     this.adminPillEl = this.query('[data-ui="admin-pill"]');
     this.telemetryBoxEl = this.query('[data-ui="telemetry-box"]');
@@ -353,6 +372,7 @@ export class HUD {
 
     this.titlePlayBtn.addEventListener('click', this.handlePlayClick);
     this.titleSettingsBtn.addEventListener('click', this.handleOpenSettingsClick);
+    this.vehicleCycleBtn.addEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.addEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.addEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.addEventListener('click', this.handleBackdropClick);
@@ -397,20 +417,26 @@ export class HUD {
       this.syncTouchOverlayVisibility();
     }
 
-    // 2. Title Showcase vehicle badge
+    // 2. Title Showcase & In-Game Quick-Switch vehicle badge
     if (data.vehicleName !== this.lastVehicleName) {
       this.lastVehicleName = data.vehicleName;
       this.titleVehicleNameEl.textContent = data.vehicleName;
+      this.vehicleCycleLabelEl.textContent = data.vehicleName;
     }
     if (data.vehicleCategory !== this.lastVehicleCategory) {
       this.lastVehicleCategory = data.vehicleCategory;
       this.titleVehicleMetaEl.textContent = data.vehicleCategory;
     }
 
-    // 3. Settings Modal selections
+    // 3. Settings Modal & Title Showcase selections
     if (data.vehicleId !== this.lastVehicleId) {
       this.lastVehicleId = data.vehicleId;
       for (const [id, btn] of this.vehicleButtonMap) {
+        const active = id === data.vehicleId;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      for (const [id, btn] of this.titleVehicleButtonMap) {
         const active = id === data.vehicleId;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
@@ -529,6 +555,7 @@ export class HUD {
     this.releaseAllTouchPointers();
     this.titlePlayBtn.removeEventListener('click', this.handlePlayClick);
     this.titleSettingsBtn.removeEventListener('click', this.handleOpenSettingsClick);
+    this.vehicleCycleBtn.removeEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.removeEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.removeEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.removeEventListener('click', this.handleBackdropClick);
@@ -539,6 +566,7 @@ export class HUD {
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.removeEventListener('click', this.handleMobileGuiClick);
     this.vehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
+    this.titleVehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
@@ -551,6 +579,8 @@ export class HUD {
     }
 
     this.vehicleButtonMap.clear();
+    this.titleVehicleButtonMap.clear();
+    this.vehicleIds.length = 0;
     this.lightingButtonMap.clear();
     this.graphicsButtonMap.clear();
     this.touchButtonElements.length = 0;
@@ -559,8 +589,14 @@ export class HUD {
 
   private populateVehicleButtons(vehicles: readonly HudVehicleOption[]): void {
     this.vehicleGroupEl.textContent = '';
+    this.titleVehicleGroupEl.textContent = '';
     this.vehicleButtonMap.clear();
+    this.titleVehicleButtonMap.clear();
+    this.vehicleIds.length = 0;
+
     for (const vehicle of vehicles) {
+      this.vehicleIds.push(vehicle.id);
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'settings-seg-btn';
@@ -570,8 +606,20 @@ export class HUD {
       btn.setAttribute('aria-pressed', 'false');
       this.vehicleGroupEl.appendChild(btn);
       this.vehicleButtonMap.set(vehicle.id, btn);
+
+      const titlePill = document.createElement('button');
+      titlePill.type = 'button';
+      titlePill.className = 'title-vehicle-pill';
+      titlePill.dataset.vehicleId = vehicle.id;
+      titlePill.textContent = vehicle.name;
+      titlePill.title = `${vehicle.name} — ${vehicle.category}`;
+      titlePill.setAttribute('aria-pressed', 'false');
+      this.titleVehicleGroupEl.appendChild(titlePill);
+      this.titleVehicleButtonMap.set(vehicle.id, titlePill);
     }
+
     this.vehicleGroupEl.addEventListener('click', this.handleVehicleClick);
+    this.titleVehicleGroupEl.addEventListener('click', this.handleVehicleClick);
   }
 
   private populateLightingButtons(): void {
@@ -714,6 +762,14 @@ export class HUD {
     target.blur();
     const id = target.dataset.vehicleId;
     if (id) this.callbacks.onSelectVehicle?.(id);
+  };
+
+  private readonly handleVehicleCycleClick = (): void => {
+    this.vehicleCycleBtn.blur();
+    if (this.vehicleIds.length < 2) return;
+    const currIdx = this.vehicleIds.indexOf(this.lastVehicleId);
+    const nextId = this.vehicleIds[(currIdx + 1) % this.vehicleIds.length];
+    if (nextId) this.callbacks.onSelectVehicle?.(nextId);
   };
 
   private readonly handleLightingClick = (event: MouseEvent): void => {

@@ -10,6 +10,8 @@ export interface CameraTarget {
   velocity: THREE.Vector3;
   speedKmh: number;
   hoodOffset: THREE.Vector3;
+  chaseDistance?: number;
+  chaseHeight?: number;
 }
 
 const CAMERA_MODES: readonly CameraMode[] = ['chase', 'hood', 'orbit'];
@@ -499,19 +501,19 @@ export class Camera {
     );
 
     // 4. Compute exact camera coordinates in the vehicle's local spherical frame (ZERO world-space lag)
-    const baseDistance = THREE.MathUtils.lerp(
-      CHASE_BASE_DISTANCE,
-      CHASE_HIGH_SPEED_DISTANCE,
-      speedRatio,
-    );
+    const targetBaseDist = target.chaseDistance ?? CHASE_BASE_DISTANCE;
+    const targetHighDist = target.chaseDistance
+      ? target.chaseDistance + 0.15
+      : CHASE_HIGH_SPEED_DISTANCE;
+    const baseDistance = THREE.MathUtils.lerp(targetBaseDist, targetHighDist, speedRatio);
     const distance = baseDistance + this.accelSpringOffset;
 
     // Slightly lower stance at high speed heightens road-rush perception
-    const baseHeight = THREE.MathUtils.lerp(
-      CHASE_BASE_HEIGHT,
-      CHASE_HIGH_SPEED_HEIGHT,
-      speedRatio,
-    );
+    const targetBaseHeight = target.chaseHeight ?? CHASE_BASE_HEIGHT;
+    const targetHighHeight = target.chaseHeight
+      ? Math.max(1.15, target.chaseHeight - 0.12)
+      : CHASE_HIGH_SPEED_HEIGHT;
+    const baseHeight = THREE.MathUtils.lerp(targetBaseHeight, targetHighHeight, speedRatio);
     const basePitch = Math.atan2(baseHeight - CHASE_LOOK_HEIGHT, distance);
     const effectivePitch = THREE.MathUtils.clamp(basePitch + this.freeLookPitch, 0.04, 1.15);
     const effectiveYaw = this.followYaw + this.freeLookYaw;

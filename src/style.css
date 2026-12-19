@@ -217,6 +217,35 @@ body,
   color: rgba(244, 245, 247, 0.68);
 }
 
+.title-vehicle-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.title-vehicle-pill {
+  appearance: none;
+  padding: 6px 11px;
+  background: rgba(12, 14, 17, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: rgba(244, 245, 247, 0.8);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.title-vehicle-pill:hover,
+.title-vehicle-pill.is-active {
+  background: #ffffff;
+  color: #0b0d10;
+  border-color: #ffffff;
+}
+
 .title-version {
   position: absolute;
   right: max(32px, env(safe-area-inset-right));
@@ -266,6 +295,7 @@ body,
   display: none;
 }
 
+.hud-vehicle-btn,
 .hud-settings-btn {
   appearance: none;
   display: inline-flex;
@@ -284,10 +314,16 @@ body,
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
+.hud-vehicle-btn:hover,
 .hud-settings-btn:hover {
   background: #ffffff;
   color: #0b0d10;
   border-color: #ffffff;
+}
+
+.hud-vehicle-swap {
+  font-size: 12px;
+  opacity: 0.75;
 }
 
 .hud-bottom-right {
