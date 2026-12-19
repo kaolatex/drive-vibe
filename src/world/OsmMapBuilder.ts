@@ -784,7 +784,7 @@ export class OsmMapBuilder {
                 // Keep all 3 roundabout storefront parking lots & driveway openings (Blocks S, E, N)
                 // completely clear of procedural fill buildings so cars turn & park freely!
                 const inRoundaboutParkingPlaza =
-                  (bx >= 102 && bx <= 162 && bz >= -56 && bz <= -12) || // Block S South Parking + Driveways
+                  (bx >= 88 && bx <= 165 && bz >= -62 && bz <= 32) || // Block S Wide-Open South Parking Lot
                   (bx >= 156 && bx <= 204 && bz >= -82 && bz <= -36) || // Block E East Parking + Driveways
                   (bx >= 98 && bx <= 205 && bz >= -146 && bz <= -94); // Block N North-East Parking + Driveways
 
@@ -1215,7 +1215,6 @@ export class OsmMapBuilder {
       [91.0, -96.8],
       [87.2, -98.5],
       [64.0, -68.0],
-      [101.2, -55.8],
       [121.0, -102.0],
       [164.0, -72.0],
     ];

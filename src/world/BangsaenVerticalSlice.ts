@@ -356,8 +356,8 @@ export class BangsaenVerticalSlice {
       wonnaphaSlicePts = this.clipPolylineByDistance(orderedWon, SLICE_LENGTH_METERS);
       const halfRoadW = Math.max(wonnaphaRoad.width * 0.5, 5.5);
 
-      // 2A. Thai Black-and-White Roadside Curbs (both edges past roundabout corner)
-      this.sampleAlong(wonnaphaSlicePts, 4.0, 14.0, (x, z, ux, uz, seaX, seaZ) => {
+      // 2A. Thai Black-and-White Roadside Curbs (leave East edge open along the wide-open roundabout parking lot dist < 100m!)
+      this.sampleAlong(wonnaphaSlicePts, 4.0, 14.0, (x, z, ux, uz, seaX, seaZ, dist) => {
         const rotY = Math.atan2(ux, uz);
         quat.setFromAxisAngle(yAxis, rotY);
         scale.set(1, 1, 1);
@@ -365,8 +365,10 @@ export class BangsaenVerticalSlice {
         pos.set(x + seaX * (halfRoadW + 0.14), 0.05, z + seaZ * (halfRoadW + 0.14));
         curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
-        pos.set(x - seaX * (halfRoadW + 0.14), 0.05, z - seaZ * (halfRoadW + 0.14));
-        curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        if (dist >= 100) {
+          pos.set(x - seaX * (halfRoadW + 0.14), 0.05, z - seaZ * (halfRoadW + 0.14));
+          curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        }
       });
 
       // 2B. Wonnapha Coastal Seawall Barrier + Low Safety Guard Posts (distinct from Bangsaen Beach!)

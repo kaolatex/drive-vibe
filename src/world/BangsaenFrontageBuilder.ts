@@ -306,27 +306,29 @@ export class BangsaenFrontageBuilder {
           );
         }
 
-        // Inland shopfront sidewalk props (signboards, planters, small cafe tables — well clear of road!)
-        const inX = -seaX;
-        const inZ = -seaZ;
-        const sx = x + inX * (halfRoadW + 2.65);
-        const sz = z + inZ * (halfRoadW + 2.65);
-        if (idx % 2 === 0) {
-          pushBox(shopSignMatrices, sx, 0, sz, 0.72, 1.35, 0.14, faceSeaYaw);
-        } else {
-          pushBox(pottedPlantMatrices, sx, 0, sz, 0.78, 0.58, 0.78, roadYaw);
-        }
-        if (idx % 3 === 1) {
-          pushBox(
-            streetTableMatrices,
-            x + inX * (halfRoadW + 3.45),
-            0,
-            z + inZ * (halfRoadW + 3.45),
-            1.1,
-            0.74,
-            0.78,
-            faceSeaYaw,
-          );
+        // Inland shopfront sidewalk props ONLY south of the wide-open roundabout parking lot (dist >= 100 m)
+        if (_dist >= 100) {
+          const inX = -seaX;
+          const inZ = -seaZ;
+          const sx = x + inX * (halfRoadW + 2.65);
+          const sz = z + inZ * (halfRoadW + 2.65);
+          if (idx % 2 === 0) {
+            pushBox(shopSignMatrices, sx, 0, sz, 0.72, 1.35, 0.14, faceSeaYaw);
+          } else {
+            pushBox(pottedPlantMatrices, sx, 0, sz, 0.78, 0.58, 0.78, roadYaw);
+          }
+          if (idx % 3 === 1) {
+            pushBox(
+              streetTableMatrices,
+              x + inX * (halfRoadW + 3.45),
+              0,
+              z + inZ * (halfRoadW + 3.45),
+              1.1,
+              0.74,
+              0.78,
+              faceSeaYaw,
+            );
+          }
         }
       });
     }
@@ -344,13 +346,14 @@ export class BangsaenFrontageBuilder {
       count: number,
       bayWidth = 2.65,
       bayDepth = 5.1,
+      withWheelStops = true,
     ): void => {
       const cos = Math.cos(yaw);
       const sin = Math.sin(yaw);
       const totalW = count * bayWidth;
       const startLocalX = -totalW * 0.5;
 
-      // Divider stripes + concrete wheel stops
+      // Divider stripes + optional concrete wheel stops
       for (let i = 0; i <= count; i++) {
         const lx = startLocalX + i * bayWidth;
         const wx = cx + lx * cos;
@@ -358,11 +361,13 @@ export class BangsaenFrontageBuilder {
         pushBox(whiteBayLineMatrices, wx, -0.015, wz, 0.13, 0.008, bayDepth, yaw);
 
         if (i < count) {
-          const midX = lx + bayWidth * 0.5;
-          const stopZ = -bayDepth * 0.36;
-          const sx = cx + midX * cos + stopZ * sin;
-          const sz = cz - midX * sin + stopZ * cos;
-          pushBox(wheelStopMatrices, sx, 0, sz, 1.85, 0.13, 0.18, yaw);
+          if (withWheelStops) {
+            const midX = lx + bayWidth * 0.5;
+            const stopZ = -bayDepth * 0.36;
+            const sx = cx + midX * cos + stopZ * sin;
+            const sz = cz - midX * sin + stopZ * cos;
+            pushBox(wheelStopMatrices, sx, 0, sz, 1.85, 0.13, 0.18, yaw);
+          }
           parkingBayCount++;
         }
       }
@@ -412,40 +417,13 @@ export class BangsaenFrontageBuilder {
       );
     };
 
-    // --- Block S (South Roundabout Parking Lot — angled cleanly to match real Street View) ---
-    // Wide 9m central driving aisle runs cleanly from `154464425` [109,-35.4] -> [156,-44] onto `935172823`!
-    const southYaw = -0.52;
-    // North row of car bays facing South into the driving aisle (strictly south of roundabout curb!)
-    addCarBayRow(124.5, -39.5, southYaw, 8, 2.65, 5.0);
-    // South row of car bays facing North into the driving aisle (in front of south shophouses)
-    addCarBayRow(132.0, -21.5, southYaw + Math.PI, 8, 2.65, 5.0);
-    // Dedicated Motorcycle parking zone on the east side of Block S (near shopfront walkway)
-    addMotoBayRow(146.5, -28.0, southYaw + Math.PI, 8, 1.15, 2.3);
-    // Yellow no-parking caution bars along roundabout south curb edge (matching Street View)
-    for (let k = 0; k < 7; k++) {
-      pushBox(yellowBayLineMatrices, 114 + k * 4.5, -0.014, -47.2 - (k % 2) * 0.4, 2.8, 0.008, 0.16, 0.55);
-    }
-    // Raised concrete storefront walkway along south edge of Block S + curb + shopfront props
-    const southWalkGeo = trackGeo(new THREE.BoxGeometry(36, 0.12, 3.2));
-    southWalkGeo.translate(0, 0.04, 0);
-    const southWalkMesh = new THREE.Mesh(southWalkGeo, walkPathMat);
-    southWalkMesh.position.set(136.5, 0, -13.5);
-    southWalkMesh.rotation.y = southYaw;
-    southWalkMesh.receiveShadow = true;
-    group.add(southWalkMesh);
-
-    for (let i = -3; i <= 3; i++) {
-      const lx = i * 4.8;
-      const cosS = Math.cos(southYaw);
-      const sinS = Math.sin(southYaw);
-      const wx = 136.5 + lx * cosS;
-      const wz = -13.5 - lx * sinS;
-      if (i % 2 === 0) {
-        pushBox(shopSignMatrices, wx, 0.1, wz, 0.78, 1.4, 0.15, southYaw);
-      } else {
-        pushBox(pottedPlantMatrices, wx, 0.1, wz, 0.82, 0.62, 0.82, southYaw);
-      }
-    }
+    // --- Block S (South Roundabout Wide-Open Parking Lot) ---
+    // Kept 100% open & obstacle-free (no island planters, no raised walkways, no poles, ZERO roundabout overlap!):
+    // Only crisp flat painted parking lines aligned cleanly along the south-east side of the open lot.
+    const southLotYaw = Math.atan2(91.1 - 70.8, -24.3 - -54.0); // Parallel to Wonnapha `154652978`
+    // Clean flat painted car bays strictly outside the roundabout ring (`r > 34m`) & well back from Wonnapha road
+    addCarBayRow(124.0, -14.0, southLotYaw + Math.PI * 0.5, 10, 2.75, 5.2, false);
+    addMotoBayRow(142.0, -16.0, southLotYaw + Math.PI * 0.5, 8, 1.15, 2.3);
 
     // --- Block E (East Roundabout Storefront Parking Lot — entry off `935172823` & `472743062`) ---
     const eastYaw = 0.48;
@@ -514,8 +492,7 @@ export class BangsaenFrontageBuilder {
     addPlanterIsland(89.5, -94.0, 7.6, 13.5, 0.68);
     // Island 2 (Block W): Small triangular-corner sea-breeze garden beside Wonnapha corner
     addPlanterIsland(64.0, -68.0, 6.2, 6.8, 0.58);
-    // Island 3 (Block S): Framed planter separating South parking lot from Wonnapha corner
-    addPlanterIsland(101.0, -56.0, 5.2, 7.5, -0.52);
+    // (Block S south of roundabout kept 100% open & obstacle-free — no planter island!)
     // Island 4 (Block N): Framed corner garden bed beside the NW roundabout curve (outside driveway!)
     addPlanterIsland(121.0, -102.0, 7.2, 5.5, 0.49);
     // Island 5 (Block E): Framed corner planter near BUU approach
@@ -529,10 +506,9 @@ export class BangsaenFrontageBuilder {
       pushBox(bollardMatrices, bx, 0, bz, 0.16, 0.78, 0.16, 0);
     }
 
-    // Storefront parking-lot & plaza light poles (grounded at y = 0, outside every driving aisle & turn)
+    // Storefront parking-lot & plaza light poles (kept completely outside the wide-open Block S lot!)
     const plazaLampCoords: readonly [number, number][] = [
-      [114.5, -39.5], // Block S west aisle edge
-      [142.5, -24.5], // Block S east shopfront edge
+      [152.0, -24.0], // Outer SE perimeter beside 935172823 (clear of Block S open lot)
       [172.0, -54.5], // Block E storefront lot
       [194.5, -49.5], // Block E east bays
       [126.0, -121.0], // Block N west aisle edge
