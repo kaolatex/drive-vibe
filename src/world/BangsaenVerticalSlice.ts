@@ -5,53 +5,109 @@ export interface BuiltVerticalSlice {
   group: THREE.Group;
   stats: {
     curbBlocks: number;
-    bollards: number;
+    pedestrianBollards: number;
+    stalls: number;
     benches: number;
-    awnings: number;
+    seawallSegments: number;
+    coastalRocks: number;
     signs: number;
     crosswalks: number;
   };
   dispose: () => void;
 }
 
+export interface CoastalBandWidths {
+  /** Green coconut palm median separating Red Khao Sam Muk road from Blue pedestrian walkway */
+  readonly palmMedian: number;
+  /** East flank of Blue walkway: Thai food / Som Tum canvas stalls */
+  readonly stallEast: number;
+  /** Unobstructed central pedestrian walking lane (strictly locked at 6.0 m) */
+  readonly openWalk: number;
+  /** West flank of Blue walkway: Thai seafood / canvas stalls */
+  readonly stallWest: number;
+  /** Seaward green coconut palm belt bordering golden sand */
+  readonly palmWest: number;
+  /** Golden Bangsaen sand beach + beach umbrellas */
+  readonly sand: number;
+}
+
 const SLICE_LENGTH_METERS = 525;
-const BEACHFRONT_ROAD_ID = 154652978;
+const WONNAPHA_ROAD_ID = 154652978;
+const KHAO_SAM_MUK_ROAD_ID = 36817678;
 
 /**
- * Deterministic 500 m Bangsaen Beachfront Vertical Slice (`บางแสนสาย 1`,
- * roundabout exit `[70.8, -54.0]` southward to `[358.71, 379.41]`).
- *
- * Adds authentic Thai coastal driver-eye-level street furniture using shared
- * `InstancedMesh` batches (keeping draw calls minimal for iPad Safari):
- * - Black & white Thai roadside curbs
- * - White coastal promenade bollards (open sea view corridor)
- * - Sea-facing concrete promenade benches
- * - 3D overhanging Thai shopfront fabric awnings (gives buildings real depth)
- * - Crisp Thai/English road & beach signage (`ถนนบางแสนสาย 1`, `หาดบางแสน`, `40`)
- * - White crosswalk zebra markings at the beachfront transition & key crossings
+ * Spatial Layout Rev.3 adaptive band solver (Single Source of Truth shared with OsmMapBuilder).
+ * Keeps the central open walking lane strictly locked at `6.0 m` and scales surrounding belts
+ * proportionally so total width matches `availWidthMeters` (100% fit, zero sea overflow).
+ */
+export function solveBangsaenCoastalBands(availWidthMeters: number): CoastalBandWidths {
+  const openWalk = 6.0;
+  const safeAvail = Math.max(availWidthMeters, 32.0);
+  const rem = Math.max(safeAvail - openWalk, 20.0);
+  const palmMedian = rem * 0.22;
+  const stallEast = Math.min(5.5, rem * 0.085);
+  const stallWest = Math.min(5.5, rem * 0.085);
+  const rem2 = Math.max(safeAvail - openWalk - palmMedian - stallEast - stallWest, 10.0);
+  const palmWest = rem2 * 0.31;
+  const sand = Math.max(rem2 - palmWest, 6.0);
+  return { palmMedian, stallEast, openWalk, stallWest, palmWest, sand };
+}
+
+/** Computes exact perpendicular distance from point `(px, pz)` to the clipped OSM coastline. */
+export function measurePerpDistToCoast(
+  localCoast: readonly [number, number][],
+  px: number,
+  pz: number,
+): number {
+  if (localCoast.length < 2) return 70;
+  let bestSq = Infinity;
+  for (let i = 0; i < localCoast.length - 1; i++) {
+    const ax = localCoast[i][0];
+    const az = localCoast[i][1];
+    const bx = localCoast[i + 1][0];
+    const bz = localCoast[i + 1][1];
+    const vx = bx - ax;
+    const vz = bz - az;
+    const l2 = vx * vx + vz * vz;
+    const t =
+      l2 < 1e-6
+        ? 0
+        : THREE.MathUtils.clamp(((px - ax) * vx + (pz - az) * vz) / l2, 0, 1);
+    const dx = px - (ax + vx * t);
+    const dz = pz - (az + vz * t);
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestSq) bestSq = dSq;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/**
+ * Phase C — Bangsaen Spatial Layout Rev.3 3D Vertical Slice:
+ * 1) Upper Bangsaen (NW of roundabout along `36817678`):
+ *    - Dedicated car-free Blue Pedestrian Beach Walk (`6.0 m` clear central lane)
+ *    - Grounded Thai Som Tum & seafood canvas stalls (4 vertical steel poles + counter + sloped canopy, ZERO floating parts)
+ *    - Pedestrian entry bollard barrier strictly outside BOTH Wonnapha & Khao Sam Muk car trajectories
+ * 2) Wonnapha Beachfront (South of roundabout along `154652978`):
+ *    - Black-and-white Thai curbs + sea-facing concrete benches + crosswalks
+ *    - Distinct Wonnapha coastal concrete seawall + safety posts + sculpted coastal granite rock armor
+ *    - Zero floating awnings (all standalone unanchored shop awnings removed)
+ * 3) Roundabout East Plaza (`?4`):
+ *    - Open concrete parking lot with crisp angled bay lines separating road from commercial frontage
+ * 4) Grounded Thai/English coastal road signage for all 3 directions.
  */
 export class BangsaenVerticalSlice {
   public static build(
     roads: readonly OsmRoad[],
+    localCoast: readonly [number, number][],
     roundabout: { x: number; z: number } | null,
     maxAnisotropy = 8,
   ): BuiltVerticalSlice | null {
-    const beachRoad = roads.find((r) => r.id === BEACHFRONT_ROAD_ID);
-    if (!beachRoad || beachRoad.points.length < 2) return null;
-
-    // Normalize road direction so index 0 is the roundabout corner `[70.8, -54.0]` going South
-    const orderedPts =
-      beachRoad.points[0][1] <= beachRoad.points[beachRoad.points.length - 1][1]
-        ? beachRoad.points
-        : beachRoad.points.slice().reverse();
-
-    const slicePts = this.clipPolylineByDistance(orderedPts, SLICE_LENGTH_METERS);
-    if (slicePts.length < 2) return null;
-
-    const halfRoadW = Math.max(beachRoad.width * 0.5, 5.5);
+    const wonnaphaRoad = roads.find((r) => r.id === WONNAPHA_ROAD_ID);
+    const ksmRoad = roads.find((r) => r.id === KHAO_SAM_MUK_ROAD_ID);
+    if (!wonnaphaRoad && !ksmRoad) return null;
 
     const group = new THREE.Group();
-    group.name = 'BangsaenVerticalSlice_500m';
+    group.name = 'BangsaenVerticalSlice_Rev3';
 
     const geometries: THREE.BufferGeometry[] = [];
     const materials: THREE.Material[] = [];
@@ -71,11 +127,20 @@ export class BangsaenVerticalSlice {
     };
 
     const curbMatrices: THREE.Matrix4[] = [];
-    const bollardMatrices: THREE.Matrix4[] = [];
+    const pedBollardMatrices: THREE.Matrix4[] = [];
+    const wonnaphaPostMatrices: THREE.Matrix4[] = [];
     const benchMatrices: THREE.Matrix4[] = [];
     const binMatrices: THREE.Matrix4[] = [];
-    const awningBuckets: [THREE.Matrix4[], THREE.Matrix4[], THREE.Matrix4[]] = [[], [], []];
     const crosswalkMatrices: THREE.Matrix4[] = [];
+    const seawallMatrices: THREE.Matrix4[] = [];
+    const rockMatricesA: THREE.Matrix4[] = [];
+    const rockMatricesB: THREE.Matrix4[] = [];
+
+    // Grounded Thai Food Stall instanced batches (4 poles + counter + 3 canopy color palettes)
+    const stallPoleMatrices: THREE.Matrix4[] = [];
+    const stallCounterMatrices: THREE.Matrix4[] = [];
+    const stallCanopyBuckets: [THREE.Matrix4[], THREE.Matrix4[], THREE.Matrix4[]] = [[], [], []];
+    let stallCount = 0;
 
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
@@ -83,216 +148,405 @@ export class BangsaenVerticalSlice {
     const euler = new THREE.Euler();
     const yAxis = new THREE.Vector3(0, 1, 0);
 
-    // Deterministic sample along slicePts
-    const sampleAlong = (
-      spacing: number,
-      startOffset: number,
-      cb: (
-        x: number,
-        z: number,
-        ux: number,
-        uz: number,
-        seaX: number,
-        seaZ: number,
-        dist: number,
-        idx: number,
-      ) => void,
-    ): void => {
-      let accum = startOffset;
-      let totalDist = 0;
-      let idx = 0;
-      for (let i = 0; i < slicePts.length - 1; i++) {
-        const a = slicePts[i];
-        const b = slicePts[i + 1];
-        const dx = b[0] - a[0];
-        const dz = b[1] - a[1];
-        const segLen = Math.hypot(dx, dz);
-        if (segLen < 0.2) continue;
+    // =========================================================================
+    // PART 1: UPPER BANGSAEN — BLUE PEDESTRIAN BEACH WALK & THAI FOOD STALLS
+    // =========================================================================
+    let ksmSlicePts: [number, number][] = [];
+    if (ksmRoad && ksmRoad.points.length >= 2) {
+      // Normalize so index 0 starts near the roundabout `(93.2, -108.2)` heading NW
+      const orderedKsm =
+        ksmRoad.points[0][1] >= ksmRoad.points[ksmRoad.points.length - 1][1]
+          ? ksmRoad.points
+          : ksmRoad.points.slice().reverse();
+      ksmSlicePts = this.clipPolylineByDistance(orderedKsm, SLICE_LENGTH_METERS);
+      const hwRed = ksmRoad.width * 0.5;
 
-        const ux = dx / segLen;
-        const uz = dz / segLen;
-        // Choose perpendicular pointing West (seaward, negative X)
-        let seaX = -uz;
-        let seaZ = ux;
-        if (seaX > 0) {
-          seaX = -seaX;
-          seaZ = -seaZ;
+      if (ksmSlicePts.length >= 2) {
+        // 1A. Build adaptive Blue Pedestrian Walk surface + lighter 6.0m open central walking lane
+        const walkOuterGeo = this.buildAdaptiveCorridorRibbon(
+          ksmSlicePts,
+          localCoast,
+          hwRed,
+          (b) => [b.palmMedian, b.palmMedian + b.stallEast + b.openWalk + b.stallWest],
+          -0.022,
+          3.2,
+        );
+        if (walkOuterGeo) {
+          trackGeo(walkOuterGeo);
+          const walkTileTex = trackTex(this.createPedestrianTileTexture('#9b9389', '#8a7469', maxAnisotropy));
+          const walkMat = trackMat(
+            new THREE.MeshStandardMaterial({
+              map: walkTileTex,
+              roughness: 0.9,
+              metalness: 0.02,
+            }),
+          );
+          const walkMesh = new THREE.Mesh(walkOuterGeo, walkMat);
+          walkMesh.name = 'SliceBluePedestrianPlaza';
+          walkMesh.receiveShadow = true;
+          group.add(walkMesh);
         }
 
-        let d = accum;
-        while (d <= segLen) {
-          cb(a[0] + ux * d, a[1] + uz * d, ux, uz, seaX, seaZ, totalDist + d, idx);
-          idx++;
-          d += spacing;
+        const walkCenterGeo = this.buildAdaptiveCorridorRibbon(
+          ksmSlicePts,
+          localCoast,
+          hwRed,
+          (b) => [b.palmMedian + b.stallEast, b.palmMedian + b.stallEast + b.openWalk],
+          -0.017,
+          3.0,
+        );
+        if (walkCenterGeo) {
+          trackGeo(walkCenterGeo);
+          const centerTex = trackTex(this.createPedestrianTileTexture('#c8c2b6', '#b8b1a4', maxAnisotropy));
+          const centerMat = trackMat(
+            new THREE.MeshStandardMaterial({
+              map: centerTex,
+              roughness: 0.88,
+              metalness: 0.02,
+            }),
+          );
+          const centerMesh = new THREE.Mesh(walkCenterGeo, centerMat);
+          centerMesh.name = 'SliceBlueOpenWalkLane';
+          centerMesh.receiveShadow = true;
+          group.add(centerMesh);
         }
-        accum = d - segLen;
-        totalDist += segLen;
-      }
-    };
 
-    // 1. Thai Black-and-White Roadside Curbs (both edges of the 520 m beachfront promenade)
-    sampleAlong(4.0, 4.0, (x, z, ux, uz, seaX, seaZ, dist) => {
-      if (dist < 14) return; // keep roundabout corner entrance smooth
-      const rotY = Math.atan2(ux, uz);
-      quat.setFromAxisAngle(yAxis, rotY);
-      scale.set(1, 1, 1);
-
-      // Seaward curb bordering the red-grey promenade
-      pos.set(x + seaX * (halfRoadW + 0.14), 0.055, z + seaZ * (halfRoadW + 0.14));
-      curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
-
-      // Inland curb bordering the shopfront sidewalk
-      pos.set(x - seaX * (halfRoadW + 0.14), 0.055, z - seaZ * (halfRoadW + 0.14));
-      curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
-    });
-
-    // 2. White Coastal Promenade Bollards (rhythm preserves wide open sea view corridors)
-    sampleAlong(6.5, 16.0, (x, z, ux, uz, seaX, seaZ, _dist, idx) => {
-      // Leave periodic open sandy beach access gaps
-      if (idx % 7 === 3 || idx % 7 === 4) return;
-      const px = x + seaX * (halfRoadW + 2.85);
-      const pz = z + seaZ * (halfRoadW + 2.85);
-      pos.set(px, 0, pz);
-      quat.setFromAxisAngle(yAxis, Math.atan2(ux, uz));
-      scale.set(1, 1, 1);
-      bollardMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
-    });
-
-    // 3. Sea-Facing Concrete Benches & Coastal Bins along the seaside promenade
-    sampleAlong(22.0, 26.0, (x, z, _ux, _uz, seaX, seaZ, _dist, idx) => {
-      // Bench facing the Gulf of Thailand (front +Z aligned to seaward direction)
-      const bx = x + seaX * (halfRoadW + 1.85);
-      const bz = z + seaZ * (halfRoadW + 1.85);
-      const faceSeaYaw = Math.atan2(seaX, seaZ);
-      pos.set(bx, 0, bz);
-      quat.setFromAxisAngle(yAxis, faceSeaYaw);
-      scale.set(1, 1, 1);
-      benchMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
-
-      // Place a tidy coastal waste bin beside every second bench
-      if (idx % 2 === 0) {
-        const tx = bx - seaZ * 1.65;
-        const tz = bz + seaX * 1.65;
-        pos.set(tx, 0, tz);
+        // 1B. Bollard barrier strictly across the south pedestrian entrance (outside both car paths!)
+        const p0 = ksmSlicePts[0];
+        const p1 = ksmSlicePts[1];
+        const dx0 = p1[0] - p0[0];
+        const dz0 = p1[1] - p0[1];
+        const len0 = Math.hypot(dx0, dz0) || 1;
+        let seaX0 = -dz0 / len0;
+        let seaZ0 = dx0 / len0;
+        if (seaX0 > 0) {
+          seaX0 = -seaX0;
+          seaZ0 = -seaZ0;
+        }
+        const avail0 = measurePerpDistToCoast(localCoast, p0[0], p0[1]) - hwRed;
+        const b0 = solveBangsaenCoastalBands(avail0);
+        const startDist = hwRed + b0.palmMedian + 0.8;
+        const endDist = hwRed + b0.palmMedian + b0.stallEast + b0.openWalk + b0.stallWest - 0.8;
+        const bollardCount = 9;
+        quat.setFromAxisAngle(yAxis, Math.atan2(dx0 / len0, dz0 / len0));
         scale.set(1, 1, 1);
-        binMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
-      }
-    });
+        for (let k = 0; k < bollardCount; k++) {
+          const dLat = THREE.MathUtils.lerp(startDist, endDist, k / (bollardCount - 1));
+          pos.set(p0[0] + seaX0 * dLat, 0, p0[1] + seaZ0 * dLat);
+          pedBollardMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        }
 
-    // 4. 3D Projecting Thai Shopfront Fabric Awnings (adds real overhang depth along shop side)
-    sampleAlong(13.2, 22.0, (x, z, _ux, _uz, seaX, seaZ, dist, idx) => {
-      if (dist < 18) return;
-      const inlandX = -seaX;
-      const inlandZ = -seaZ;
-      const ax = x + inlandX * (halfRoadW + 2.85);
-      const az = z + inlandZ * (halfRoadW + 2.85);
-      if (roundabout && Math.hypot(ax - roundabout.x, az - roundabout.z) < 28) return;
+        // 1C. Grounded Thai Som Tum & Seafood Canvas Food Stalls along BOTH flanks of the 6.0m walk lane
+        this.sampleAlong(ksmSlicePts, 6.2, 16.0, (x, z, ux, uz, seaX, seaZ, dist, idx) => {
+          if (dist > SLICE_LENGTH_METERS - 14) return;
+          const avail = measurePerpDistToCoast(localCoast, x, z) - hwRed;
+          const b = solveBangsaenCoastalBands(avail);
 
-      // Occasional narrow gap matches alleyway rhythm
-      const h = Math.abs(Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1;
-      if (h < 0.14) return;
+          // Place stalls on East flank (facing West into walk lane) & West flank (facing East into walk lane)
+          const flanks: readonly { centerDist: number; faceSign: number; salt: number }[] = [
+            { centerDist: hwRed + b.palmMedian + b.stallEast * 0.5, faceSign: 1, salt: 11.3 },
+            {
+              centerDist: hwRed + b.palmMedian + b.stallEast + b.openWalk + b.stallWest * 0.5,
+              faceSign: -1,
+              salt: 27.7,
+            },
+          ];
 
-      const faceRoadYaw = Math.atan2(seaX, seaZ);
-      euler.set(0.24, faceRoadYaw, 0, 'YXZ'); // Sloped awning angled gracefully toward the road
-      quat.setFromEuler(euler);
-      pos.set(ax, 3.05 + (h > 0.65 ? 0.35 : 0), az);
-      scale.set(7.6 + h * 3.0, 0.12, 2.35);
-      awningBuckets[idx % 3].push(new THREE.Matrix4().compose(pos, quat, scale));
-    });
+          for (const flank of flanks) {
+            const h1 = this.hash2D(x * 0.71 + flank.salt, z * 0.89);
+            const h2 = this.hash2D(z * 0.53, x * 1.17 - flank.salt);
+            // Organic vendor breaks (~24% open cross-passages toward beach & palms)
+            if (h1 < 0.24) continue;
 
-    // 5. Crisp White Crosswalk Zebra Stripes at key crossings along the 500 m slice
-    const crosswalkDistances = [18, 158, 315, 472];
-    for (const targetDist of crosswalkDistances) {
-      const sample = this.samplePointAtDistance(slicePts, targetDist);
-      if (!sample) continue;
-      const rotY = Math.atan2(sample.ux, sample.uz);
-      quat.setFromAxisAngle(yAxis, rotY);
-      scale.set(1, 1, 1);
+            const sx = x + seaX * flank.centerDist + ux * (h2 - 0.5) * 0.9;
+            const sz = z + seaZ * flank.centerDist + uz * (h2 - 0.5) * 0.9;
+            const faceYaw = Math.atan2(seaX * flank.faceSign, seaZ * flank.faceSign);
 
-      const stripeCount = 7;
-      for (let s = 0; s < stripeCount; s++) {
-        const lat = (s - (stripeCount - 1) * 0.5) * 1.15;
-        const sx = sample.x + sample.seaX * lat;
-        const sz = sample.z + sample.seaZ * lat;
-        pos.set(sx, 0.008, sz);
-        crosswalkMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+            // Stall dimensions (length along walkway, depth perpendicular, roof height)
+            const stallLen = 3.2 + h2 * 1.1;
+            const stallDepth = Math.min(b.stallEast - 0.8, 3.0);
+            const poleH = 2.38 + (h1 - 0.5) * 0.14;
+
+            // 4 Grounded vertical steel corner support poles (anchored at y = 0.0 -> poleH)
+            const halfL = stallLen * 0.45;
+            const halfD = stallDepth * 0.44;
+            const cosY = Math.cos(faceYaw);
+            const sinY = Math.sin(faceYaw);
+            quat.setFromAxisAngle(yAxis, faceYaw);
+            for (const lx of [-halfL, halfL]) {
+              for (const lz of [-halfD, halfD]) {
+                const wx = sx + lx * cosY + lz * sinY;
+                const wz = sz - lx * sinY + lz * cosY;
+                pos.set(wx, 0, wz);
+                scale.set(1, poleH, 1);
+                stallPoleMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+              }
+            }
+
+            // Grounded Thai Som Tum / seafood stall counter resting flush on y = 0 (facing open walkway)
+            const counterOffset = halfD * 0.42;
+            pos.set(sx + counterOffset * sinY, 0, sz + counterOffset * cosY);
+            scale.set(stallLen * 0.78, 0.88, 0.72);
+            stallCounterMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+
+            // Sloped Thai striped canvas canopy resting squarely ON TOP of the 4 poles (zero float!)
+            euler.set(0.14, faceYaw, 0, 'YXZ');
+            quat.setFromEuler(euler);
+            pos.set(sx, poleH + 0.05, sz);
+            scale.set(stallLen + 0.35, 0.14, stallDepth + 0.4);
+            const paletteIdx = (idx + (flank.faceSign > 0 ? 0 : 1) + Math.floor(h2 * 3)) % 3;
+            stallCanopyBuckets[paletteIdx].push(new THREE.Matrix4().compose(pos, quat, scale));
+            stallCount++;
+          }
+        });
       }
     }
 
-    // --- Build shared InstancedMesh layers ---
-    const curbTex = trackTex(this.createCurbTexture(maxAnisotropy));
-    const curbGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.16, 3.92));
-    const curbMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        map: curbTex,
-        roughness: 0.85,
-        metalness: 0.02,
-      }),
-    );
-    this.mountInstanced('SliceThaiCurbs', curbGeo, curbMat, curbMatrices, group, false, true);
+    // =========================================================================
+    // PART 2: WONNAPHA BEACHFRONT — BRICK PAVER CURBS, SEAWALL & ROCK ARMOR
+    // =========================================================================
+    let wonnaphaSlicePts: [number, number][] = [];
+    if (wonnaphaRoad && wonnaphaRoad.points.length >= 2) {
+      const orderedWon =
+        wonnaphaRoad.points[0][1] <= wonnaphaRoad.points[wonnaphaRoad.points.length - 1][1]
+          ? wonnaphaRoad.points
+          : wonnaphaRoad.points.slice().reverse();
+      wonnaphaSlicePts = this.clipPolylineByDistance(orderedWon, SLICE_LENGTH_METERS);
+      const halfRoadW = Math.max(wonnaphaRoad.width * 0.5, 5.5);
 
-    const bollardGeo = trackGeo(new THREE.CylinderGeometry(0.085, 0.1, 0.82, 8));
-    bollardGeo.translate(0, 0.41, 0);
-    const bollardMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xeef0ee,
-        roughness: 0.72,
-        metalness: 0.05,
-      }),
-    );
-    this.mountInstanced('SliceBollards', bollardGeo, bollardMat, bollardMatrices, group, false, true);
+      // 2A. Thai Black-and-White Roadside Curbs (both edges past roundabout corner)
+      this.sampleAlong(wonnaphaSlicePts, 4.0, 14.0, (x, z, ux, uz, seaX, seaZ) => {
+        const rotY = Math.atan2(ux, uz);
+        quat.setFromAxisAngle(yAxis, rotY);
+        scale.set(1, 1, 1);
 
-    // Concrete seaside bench (top seat + subtle backrest feel built from merged BufferGeometry)
-    const benchGeo = trackGeo(new THREE.BoxGeometry(1.75, 0.46, 0.52));
-    benchGeo.translate(0, 0.23, 0);
-    const benchMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xc8c3b8,
-        roughness: 0.88,
-        metalness: 0.02,
-      }),
-    );
-    this.mountInstanced('SliceSeasideBenches', benchGeo, benchMat, benchMatrices, group, true, true);
+        pos.set(x + seaX * (halfRoadW + 0.14), 0.05, z + seaZ * (halfRoadW + 0.14));
+        curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
-    const binGeo = trackGeo(new THREE.CylinderGeometry(0.21, 0.19, 0.72, 10));
-    binGeo.translate(0, 0.36, 0);
-    const binMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x3b6e82,
-        roughness: 0.65,
-        metalness: 0.12,
-      }),
-    );
-    this.mountInstanced('SliceBins', binGeo, binMat, binMatrices, group, false, true);
+        pos.set(x - seaX * (halfRoadW + 0.14), 0.05, z - seaZ * (halfRoadW + 0.14));
+        curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+      });
 
-    // 3D Overhanging striped Thai coastal shop awnings (3 color palettes)
-    const awningBoxGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
-    const awningPalettes: readonly [string, string][] = [
-      ['#1e6a82', '#f4f2ec'],
-      ['#b85442', '#f7f1e6'],
-      ['#2d6250', '#f4f3ee'],
-    ];
-    let totalAwnings = 0;
-    for (let i = 0; i < 3; i++) {
-      const tex = trackTex(this.createAwningStripeTexture(awningPalettes[i][0], awningPalettes[i][1], maxAnisotropy));
-      const mat = trackMat(
+      // 2B. Wonnapha Coastal Seawall Barrier + Low Safety Guard Posts (distinct from Bangsaen Beach!)
+      // Begins smoothly past the provisional transition zone (dist >= 110 m)
+      this.sampleAlong(wonnaphaSlicePts, 5.0, 110.0, (x, z, ux, uz, seaX, seaZ, _dist, idx) => {
+        const rotY = Math.atan2(ux, uz);
+        quat.setFromAxisAngle(yAxis, rotY);
+
+        // Stepped concrete coastal retaining seawall seated below grade (`y = -0.22 -> +0.58`)
+        const wallDist = halfRoadW + 3.4;
+        pos.set(x + seaX * wallDist, -0.22, z + seaZ * wallDist);
+        scale.set(0.68, 0.8, 5.06);
+        seawallMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+
+        // White coastal guardrail post along top of seawall every 5m
+        if (idx % 2 === 0) {
+          pos.set(x + seaX * (wallDist - 0.12), 0.52, z + seaZ * (wallDist - 0.12));
+          scale.set(1, 1, 1);
+          wonnaphaPostMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        }
+
+        // Layered natural coastal granite rock armor sloping seaward from seawall down to waterline
+        for (const layer of [0, 1, 2, 3]) {
+          const h1 = this.hash2D(x * 0.91 + layer * 13.1, z * 1.13);
+          const h2 = this.hash2D(z * 0.67 - layer * 7.3, x * 0.83);
+          const h3 = this.hash2D(x * 1.43, z * 0.77 + layer * 5.9);
+
+          const rockDist = wallDist + 1.4 + layer * 3.8 + h1 * 2.0;
+          const alongJitter = (h2 - 0.5) * 4.2;
+          const rx = x + seaX * rockDist + ux * alongJitter;
+          const rz = z + seaZ * rockDist + uz * alongJitter;
+          const ry = -0.08 - layer * 0.06 + h3 * 0.16;
+
+          pos.set(rx, ry, rz);
+          euler.set(h1 * Math.PI, h2 * Math.PI * 2, h3 * Math.PI);
+          quat.setFromEuler(euler);
+          const baseRad = 0.88 + h1 * 1.05;
+          scale.set(baseRad * (0.9 + h2 * 0.45), baseRad * (0.52 + h3 * 0.35), baseRad * (0.85 + h1 * 0.45));
+
+          const m = new THREE.Matrix4().compose(pos, quat, scale);
+          if ((idx + layer) % 2 === 0) rockMatricesA.push(m);
+          else rockMatricesB.push(m);
+        }
+      });
+
+      // 2C. Sea-Facing Concrete Promenade Benches & Coastal Bins along Wonnapha walkway
+      this.sampleAlong(wonnaphaSlicePts, 24.0, 26.0, (x, z, _ux, _uz, seaX, seaZ, _dist, idx) => {
+        const bx = x + seaX * (halfRoadW + 1.8);
+        const bz = z + seaZ * (halfRoadW + 1.8);
+        const faceSeaYaw = Math.atan2(seaX, seaZ);
+        pos.set(bx, 0, bz);
+        quat.setFromAxisAngle(yAxis, faceSeaYaw);
+        scale.set(1, 1, 1);
+        benchMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+
+        if (idx % 2 === 0) {
+          pos.set(bx - seaZ * 1.6, 0, bz + seaX * 1.6);
+          binMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        }
+      });
+
+      // 2D. Crisp White Crosswalk Zebra Markings at key crossings
+      for (const targetDist of [20, 160, 320, 475]) {
+        const sample = this.samplePointAtDistance(wonnaphaSlicePts, targetDist);
+        if (!sample) continue;
+        quat.setFromAxisAngle(yAxis, Math.atan2(sample.ux, sample.uz));
+        scale.set(1, 1, 1);
+        for (let s = 0; s < 7; s++) {
+          const lat = (s - 3) * 1.15;
+          pos.set(sample.x + sample.seaX * lat, 0.008, sample.z + sample.seaZ * lat);
+          crosswalkMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+        }
+      }
+    }
+
+    // =========================================================================
+    // PART 3: ROUNDABOUT OPEN PARKING PLAZAS (?4 — separates lot from shopfronts)
+    // =========================================================================
+    if (roundabout) {
+      const plazaTex = trackTex(this.createParkingPlazaTexture(maxAnisotropy));
+      const plazaMat = trackMat(
         new THREE.MeshStandardMaterial({
-          map: tex,
-          roughness: 0.86,
-          metalness: 0.0,
+          map: plazaTex,
+          roughness: 0.9,
+          metalness: 0.02,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
         }),
       );
+
+      // 3A. East Roundabout Open Parking Lot (strictly clear of BUU dual carriageway & side street)
+      const eastPlazaGeo = trackGeo(new THREE.PlaneGeometry(22, 24));
+      eastPlazaGeo.rotateX(-Math.PI / 2);
+      const eastPlazaMesh = new THREE.Mesh(eastPlazaGeo, plazaMat);
+      eastPlazaMesh.position.set(172, -0.026, -56);
+      eastPlazaMesh.receiveShadow = true;
+      eastPlazaMesh.name = 'SliceRoundaboutEastParkingPlaza';
+      group.add(eastPlazaMesh);
+
+      // 3B. South Roundabout Beachfront Parking Lot (real Street View parking lot facing the monument)
+      const southPlazaGeo = trackGeo(new THREE.PlaneGeometry(24, 20));
+      southPlazaGeo.rotateX(-Math.PI / 2);
+      const southPlazaMesh = new THREE.Mesh(southPlazaGeo, plazaMat);
+      southPlazaMesh.position.set(125, -0.026, -34);
+      southPlazaMesh.rotation.y = -0.55;
+      southPlazaMesh.receiveShadow = true;
+      southPlazaMesh.name = 'SliceRoundaboutSouthParkingPlaza';
+      group.add(southPlazaMesh);
+    }
+
+    // =========================================================================
+    // PART 4: MOUNT ALL SHARED INSTANCED MESHES (Minimal Draw Calls for iPad!)
+    // =========================================================================
+    const curbTex = trackTex(this.createCurbTexture(maxAnisotropy));
+    const curbGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.14, 3.92));
+    const curbMat = trackMat(new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.85 }));
+    this.mountInstanced('SliceThaiCurbs', curbGeo, curbMat, curbMatrices, group, false, true);
+
+    const pedBollardTex = trackTex(this.createBollardStripeTexture(maxAnisotropy));
+    const pedBollardGeo = trackGeo(new THREE.CylinderGeometry(0.095, 0.105, 0.88, 10));
+    pedBollardGeo.translate(0, 0.44, 0);
+    const pedBollardMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: pedBollardTex, roughness: 0.55, metalness: 0.25 }),
+    );
+    this.mountInstanced(
+      'SlicePedestrianBollards',
+      pedBollardGeo,
+      pedBollardMat,
+      pedBollardMatrices,
+      group,
+      false,
+      true,
+    );
+
+    const guardPostGeo = trackGeo(new THREE.BoxGeometry(0.14, 0.52, 0.14));
+    guardPostGeo.translate(0, 0.26, 0);
+    const guardPostMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xeef0ee, roughness: 0.72 }));
+    this.mountInstanced(
+      'SliceWonnaphaGuardPosts',
+      guardPostGeo,
+      guardPostMat,
+      wonnaphaPostMatrices,
+      group,
+      false,
+      true,
+    );
+
+    // Grounded Thai Food Stall Poles + Counters + 3 Striped Canvas Canopies
+    const stallPoleGeo = trackGeo(new THREE.CylinderGeometry(0.036, 0.04, 1, 6));
+    stallPoleGeo.translate(0, 0.5, 0);
+    const stallPoleMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xc4c9ce, roughness: 0.42, metalness: 0.72 }),
+    );
+    this.mountInstanced('SliceThaiStallPoles', stallPoleGeo, stallPoleMat, stallPoleMatrices, group, false, true);
+
+    const stallCounterGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    stallCounterGeo.translate(0, 0.5, 0);
+    const stallCounterTex = trackTex(this.createStallCounterTexture(maxAnisotropy));
+    const stallCounterMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: stallCounterTex, roughness: 0.76, metalness: 0.08 }),
+    );
+    this.mountInstanced(
+      'SliceThaiStallCounters',
+      stallCounterGeo,
+      stallCounterMat,
+      stallCounterMatrices,
+      group,
+      false,
+      true,
+    );
+
+    const canopyGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    const canopyPalettes: readonly [string, string][] = [
+      ['#1866a3', '#f4f6f8'], // Classic Thai blue-white canvas tent
+      ['#c2463a', '#f7f3eb'], // Street-food red-cream awning
+      ['#267252', '#f4f5f0'], // Coastal green-white canopy
+    ];
+    for (let c = 0; c < 3; c++) {
+      const tex = trackTex(
+        this.createAwningStripeTexture(canopyPalettes[c][0], canopyPalettes[c][1], maxAnisotropy),
+      );
+      const mat = trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 }));
       this.mountInstanced(
-        `SliceShopAwnings_${i + 1}`,
-        awningBoxGeo,
+        `SliceThaiStallCanopy_${c + 1}`,
+        canopyGeo,
         mat,
-        awningBuckets[i],
+        stallCanopyBuckets[c],
         group,
         false,
         true,
       );
-      totalAwnings += awningBuckets[i].length;
     }
+
+    // Wonnapha Concrete Seawall + Coastal Granite Rock Armor
+    const seawallGeo = trackGeo(new THREE.BoxGeometry(1, 1, 1));
+    seawallGeo.translate(0, 0.5, 0);
+    const seawallMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xa8a49c, roughness: 0.92, metalness: 0.02 }),
+    );
+    this.mountInstanced('SliceWonnaphaSeawall', seawallGeo, seawallMat, seawallMatrices, group, false, true);
+
+    const rockGeo = trackGeo(this.createDisplacedBoulderGeometry());
+    const rockMatDark = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x5c6268, roughness: 0.92, metalness: 0.04 }),
+    );
+    const rockMatWarm = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x76746e, roughness: 0.9, metalness: 0.03 }),
+    );
+    this.mountInstanced('SliceWonnaphaRocksDark', rockGeo, rockMatDark, rockMatricesA, group, false, true);
+    this.mountInstanced('SliceWonnaphaRocksWarm', rockGeo, rockMatWarm, rockMatricesB, group, false, true);
+
+    // Concrete Seaside Benches, Bins, Crosswalks
+    const benchGeo = trackGeo(new THREE.BoxGeometry(1.75, 0.46, 0.52));
+    benchGeo.translate(0, 0.23, 0);
+    const benchMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc8c3b8, roughness: 0.88 }));
+    this.mountInstanced('SliceSeasideBenches', benchGeo, benchMat, benchMatrices, group, false, true);
+
+    const binGeo = trackGeo(new THREE.CylinderGeometry(0.21, 0.19, 0.72, 10));
+    binGeo.translate(0, 0.36, 0);
+    const binMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x3b6e82, roughness: 0.65, metalness: 0.12 }));
+    this.mountInstanced('SliceBins', binGeo, binMat, binMatrices, group, false, true);
 
     const crosswalkGeo = trackGeo(new THREE.PlaneGeometry(0.46, 3.2));
     crosswalkGeo.rotateX(-Math.PI / 2);
@@ -300,128 +554,40 @@ export class BangsaenVerticalSlice {
       new THREE.MeshStandardMaterial({
         color: 0xf1f3f5,
         roughness: 0.78,
-        metalness: 0.0,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
       }),
     );
-    this.mountInstanced(
-      'SliceCrosswalks',
-      crosswalkGeo,
-      crosswalkMat,
-      crosswalkMatrices,
-      group,
-      false,
-      true,
-    );
+    this.mountInstanced('SliceCrosswalks', crosswalkGeo, crosswalkMat, crosswalkMatrices, group, false, true);
 
-    // 6. Authentic Thai/English Roadside Signage (4 crisp hero signs along the 500 m slice)
+    // =========================================================================
+    // PART 5: GROUNDED THAI / ENGLISH DIRECTIONAL ROAD & BEACH SIGNAGE
+    // =========================================================================
     const poleGeo = trackGeo(new THREE.CylinderGeometry(0.05, 0.055, 3.4, 8));
     poleGeo.translate(0, 1.7, 0);
-    const poleMat = trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xc2c6ca,
-        roughness: 0.45,
-        metalness: 0.65,
-      }),
-    );
+    const poleMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc2c6ca, roughness: 0.45, metalness: 0.65 }));
+    const boardSideMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xd0d4d8, roughness: 0.55, metalness: 0.4 }));
 
-    const signSpecs: readonly {
-      dist: number;
-      side: 'sea' | 'inland';
-      title: string;
-      subtitle: string;
-      bg: string;
-      border: string;
-      w: number;
-      h: number;
-      y: number;
-    }[] = [
-      {
-        dist: 24,
-        side: 'sea',
-        title: 'หาดบางแสน',
-        subtitle: 'BANGSAEN BEACH',
-        bg: '#15598a',
-        border: '#f4f7fa',
-        w: 2.3,
-        h: 0.92,
-        y: 2.95,
-      },
-      {
-        dist: 48,
-        side: 'inland',
-        title: 'ถนนบางแสนสาย 1',
-        subtitle: 'BANGSAEN SAI 1 RD.',
-        bg: '#1f6a45',
-        border: '#f4f7fa',
-        w: 2.45,
-        h: 0.88,
-        y: 3.15,
-      },
-      {
-        dist: 175,
-        side: 'inland',
-        title: 'จำกัดความเร็ว 40',
-        subtitle: 'BEACHFRONT ZONE',
-        bg: '#a82a2a',
-        border: '#ffffff',
-        w: 1.55,
-        h: 0.95,
-        y: 2.95,
-      },
-      {
-        dist: 355,
-        side: 'sea',
-        title: 'หาดวอนนภา →',
-        subtitle: 'WONNAPHA BEACH',
-        bg: '#15598a',
-        border: '#f4f7fa',
-        w: 2.2,
-        h: 0.88,
-        y: 2.95,
-      },
-    ];
-
-    let placedSigns = 0;
-    for (const spec of signSpecs) {
-      const sample = this.samplePointAtDistance(slicePts, spec.dist);
-      if (!sample) continue;
-
+    const mountSign = (
+      x: number,
+      z: number,
+      rotY: number,
+      title: string,
+      subtitle: string,
+      bg: string,
+      w: number,
+      h: number,
+      y: number,
+    ): void => {
       const signGroup = new THREE.Group();
-      const sideSign = spec.side === 'sea' ? 1 : -1;
-      const offset = halfRoadW + (spec.side === 'sea' ? 1.5 : 1.7);
-      signGroup.position.set(
-        sample.x + sample.seaX * sideSign * offset,
-        0,
-        sample.z + sample.seaZ * sideSign * offset,
-      );
-      // Face oncoming drivers heading South from the roundabout
-      signGroup.rotation.y = Math.atan2(-sample.ux, -sample.uz);
+      signGroup.position.set(x, 0, z);
+      signGroup.rotation.y = rotY;
+      signGroup.add(new THREE.Mesh(poleGeo, poleMat));
 
-      const pole = new THREE.Mesh(poleGeo, poleMat);
-      pole.castShadow = false;
-      signGroup.add(pole);
-
-      const boardTex = trackTex(
-        this.createThaiSignTexture(spec.title, spec.subtitle, spec.bg, spec.border, maxAnisotropy),
-      );
-      const boardGeo = trackGeo(new THREE.BoxGeometry(spec.w, spec.h, 0.08));
-      const boardMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          map: boardTex,
-          roughness: 0.42,
-          metalness: 0.08,
-        }),
-      );
-      const boardSideMat = trackMat(
-        new THREE.MeshStandardMaterial({
-          color: 0xd0d4d8,
-          roughness: 0.55,
-          metalness: 0.4,
-        }),
-      );
+      const tex = trackTex(this.createThaiSignTexture(title, subtitle, bg, '#f4f7fa', maxAnisotropy));
+      const boardGeo = trackGeo(new THREE.BoxGeometry(w, h, 0.08));
+      const boardMat = trackMat(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.42, metalness: 0.08 }));
       const board = new THREE.Mesh(boardGeo, [
         boardSideMat,
         boardSideMat,
@@ -430,11 +596,83 @@ export class BangsaenVerticalSlice {
         boardMat,
         boardMat,
       ]);
-      board.position.y = spec.y;
+      board.position.y = y;
       signGroup.add(board);
-
       group.add(signGroup);
-      placedSigns++;
+    };
+
+    let placedSigns = 0;
+
+    // Sign 1: Blue Pedestrian Beach Walk welcome sign at pedestrian entry
+    if (ksmSlicePts.length >= 2) {
+      const s = this.samplePointAtDistance(ksmSlicePts, 10);
+      if (s) {
+        const hwRed = (ksmRoad?.width ?? 13.6) * 0.5;
+        const avail = measurePerpDistToCoast(localCoast, s.x, s.z) - hwRed;
+        const b = solveBangsaenCoastalBands(avail);
+        const dLat = hwRed + b.palmMedian + b.stallEast - 1.2;
+        mountSign(
+          s.x + s.seaX * dLat,
+          s.z + s.seaZ * dLat,
+          Math.atan2(-s.ux, -s.uz),
+          'ทางเดินลงหาดบางแสน',
+          'PEDESTRIAN ONLY · ห้ามรถเข้า',
+          '#15598a',
+          2.6,
+          0.95,
+          2.95,
+        );
+        placedSigns++;
+
+        // Sign 2: Khao Sam Muk car exit sign on the Red road
+        mountSign(
+          s.x - s.seaX * (hwRed + 1.6),
+          s.z - s.seaZ * (hwRed + 1.6),
+          Math.atan2(-s.ux, -s.uz),
+          'เขาสามมุข ↑',
+          'KHAO SAM MUK RD.',
+          '#1f6a45',
+          2.35,
+          0.88,
+          3.1,
+        );
+        placedSigns++;
+      }
+    }
+
+    // Signs 3 & 4: Wonnapha Brick Paver entrance & mid-corridor speed limit
+    if (wonnaphaSlicePts.length >= 2) {
+      const hwWon = Math.max((wonnaphaRoad?.width ?? 9.5) * 0.5, 5.5);
+      const s1 = this.samplePointAtDistance(wonnaphaSlicePts, 28);
+      if (s1) {
+        mountSign(
+          s1.x + s1.seaX * (hwWon + 1.5),
+          s1.z + s1.seaZ * (hwWon + 1.5),
+          Math.atan2(-s1.ux, -s1.uz),
+          'หาดวอนนภา ↓',
+          'WONNAPHA BEACH · บางแสนสาย 1',
+          '#15598a',
+          2.55,
+          0.92,
+          2.95,
+        );
+        placedSigns++;
+      }
+      const s2 = this.samplePointAtDistance(wonnaphaSlicePts, 175);
+      if (s2) {
+        mountSign(
+          s2.x - s2.seaX * (hwWon + 1.7),
+          s2.z - s2.seaZ * (hwWon + 1.7),
+          Math.atan2(-s2.ux, -s2.uz),
+          'จำกัดความเร็ว 40',
+          'WONNAPHA COASTAL ROAD',
+          '#a82a2a',
+          1.75,
+          0.95,
+          2.95,
+        );
+        placedSigns++;
+      }
     }
 
     const dispose = (): void => {
@@ -448,14 +686,161 @@ export class BangsaenVerticalSlice {
       group,
       stats: {
         curbBlocks: curbMatrices.length,
-        bollards: bollardMatrices.length,
+        pedestrianBollards: pedBollardMatrices.length,
+        stalls: stallCount,
         benches: benchMatrices.length,
-        awnings: totalAwnings,
+        seawallSegments: seawallMatrices.length,
+        coastalRocks: rockMatricesA.length + rockMatricesB.length,
         signs: placedSigns,
         crosswalks: crosswalkMatrices.length,
       },
       dispose,
     };
+  }
+
+  /**
+   * Builds a continuous ribbon whose inner and outer offsets adapt dynamically per vertex
+   * to the real perpendicular OSM distance to coastline (`solveBangsaenCoastalBands`).
+   */
+  private static buildAdaptiveCorridorRibbon(
+    pts: readonly [number, number][],
+    localCoast: readonly [number, number][],
+    hwRed: number,
+    rangeSelector: (bands: CoastalBandWidths) => readonly [number, number],
+    y: number,
+    uvTileMeters: number,
+  ): THREE.BufferGeometry | null {
+    if (pts.length < 2) return null;
+
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    let dist = 0;
+
+    for (let i = 0; i < pts.length; i++) {
+      const curr = pts[i];
+      if (i > 0) {
+        dist += Math.hypot(curr[0] - pts[i - 1][0], curr[1] - pts[i - 1][1]);
+      }
+
+      let dx: number;
+      let dz: number;
+      if (i === 0) {
+        dx = pts[1][0] - curr[0];
+        dz = pts[1][1] - curr[1];
+      } else if (i === pts.length - 1) {
+        dx = curr[0] - pts[i - 1][0];
+        dz = curr[1] - pts[i - 1][1];
+      } else {
+        dx = pts[i + 1][0] - pts[i - 1][0];
+        dz = pts[i + 1][1] - pts[i - 1][1];
+      }
+      const len = Math.hypot(dx, dz) || 1;
+      let seaX = -dz / len;
+      let seaZ = dx / len;
+      if (seaX > 0) {
+        seaX = -seaX;
+        seaZ = -seaZ;
+      }
+
+      const avail = measurePerpDistToCoast(localCoast, curr[0], curr[1]) - hwRed;
+      const bands = solveBangsaenCoastalBands(avail);
+      const [dInner, dOuter] = rangeSelector(bands);
+      const rIn = hwRed + dInner;
+      const rOut = hwRed + dOuter;
+
+      const vCoord = dist / uvTileMeters;
+      const uSpan = (dOuter - dInner) / uvTileMeters;
+
+      positions.push(curr[0] + seaX * rIn, y, curr[1] + seaZ * rIn);
+      normals.push(0, 1, 0);
+      uvs.push(0, vCoord);
+
+      positions.push(curr[0] + seaX * rOut, y, curr[1] + seaZ * rOut);
+      normals.push(0, 1, 0);
+      uvs.push(uSpan, vCoord);
+
+      if (i > 0) {
+        const v0 = (i - 1) * 2;
+        const v1 = v0 + 1;
+        const v2 = i * 2;
+        const v3 = v2 + 1;
+        indices.push(v0, v2, v1, v1, v2, v3);
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
+  private static createDisplacedBoulderGeometry(): THREE.BufferGeometry {
+    const geo = new THREE.IcosahedronGeometry(1, 1);
+    const pos = geo.getAttribute('position');
+    for (let i = 0; i < pos.count; i++) {
+      const vx = pos.getX(i);
+      const vy = pos.getY(i);
+      const vz = pos.getZ(i);
+      const n =
+        0.82 +
+        Math.sin(vx * 3.7 + vy * 2.3) * 0.14 +
+        Math.cos(vz * 4.1 - vx * 1.9) * 0.12;
+      pos.setXYZ(i, vx * n, vy * n, vz * n);
+    }
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    return geo;
+  }
+
+  private static sampleAlong(
+    pts: readonly [number, number][],
+    spacing: number,
+    startOffset: number,
+    cb: (
+      x: number,
+      z: number,
+      ux: number,
+      uz: number,
+      seaX: number,
+      seaZ: number,
+      dist: number,
+      idx: number,
+    ) => void,
+  ): void {
+    let accum = startOffset;
+    let totalDist = 0;
+    let idx = 0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dx = b[0] - a[0];
+      const dz = b[1] - a[1];
+      const segLen = Math.hypot(dx, dz);
+      if (segLen < 0.2) continue;
+
+      const ux = dx / segLen;
+      const uz = dz / segLen;
+      let seaX = -uz;
+      let seaZ = ux;
+      if (seaX > 0) {
+        seaX = -seaX;
+        seaZ = -seaZ;
+      }
+
+      let d = accum;
+      while (d <= segLen) {
+        cb(a[0] + ux * d, a[1] + uz * d, ux, uz, seaX, seaZ, totalDist + d, idx);
+        idx++;
+        d += spacing;
+      }
+      accum = d - segLen;
+      totalDist += segLen;
+    }
   }
 
   private static mountInstanced(
@@ -472,6 +857,7 @@ export class BangsaenVerticalSlice {
     mesh.name = name;
     mesh.castShadow = castShadow;
     mesh.receiveShadow = receiveShadow;
+    mesh.frustumCulled = true;
     for (let i = 0; i < matrices.length; i++) {
       mesh.setMatrixAt(i, matrices[i]);
     }
@@ -538,6 +924,133 @@ export class BangsaenVerticalSlice {
     return null;
   }
 
+  private static hash2D(x: number, y: number): number {
+    const v = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+    return v - Math.floor(v);
+  }
+
+  private static createPedestrianTileTexture(
+    baseHex: string,
+    accentHex: string,
+    maxAnisotropy: number,
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = baseHex;
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.fillStyle = accentHex;
+      for (let y = 0; y < 256; y += 64) {
+        for (let x = 0; x < 256; x += 64) {
+          if (((x + y) / 64) % 2 === 0) {
+            ctx.globalAlpha = 0.25;
+            ctx.fillRect(x, y, 64, 64);
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = 'rgba(55, 50, 45, 0.22)';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 256; i += 32) {
+        ctx.beginPath();
+        ctx.moveTo(i, 0);
+        ctx.lineTo(i, 256);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(0, i);
+        ctx.lineTo(256, i);
+        ctx.stroke();
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    return tex;
+  }
+
+  private static createParkingPlazaTexture(maxAnisotropy: number): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#8b8f94';
+      ctx.fillRect(0, 0, 512, 512);
+      // Crisp white parking stall bay markings
+      ctx.strokeStyle = 'rgba(244, 246, 248, 0.78)';
+      ctx.lineWidth = 5;
+      for (let y = 36; y < 480; y += 56) {
+        ctx.beginPath();
+        ctx.moveTo(28, y);
+        ctx.lineTo(210, y);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(302, y);
+        ctx.lineTo(484, y);
+        ctx.stroke();
+      }
+      // Subtle yellow hazard crosshatch edge facing the roundabout
+      ctx.strokeStyle = 'rgba(234, 192, 74, 0.6)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(10, 10, 492, 492);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    return tex;
+  }
+
+  private static createBollardStripeTexture(maxAnisotropy: number): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 64;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#f2f4f6';
+      ctx.fillRect(0, 0, 64, 128);
+      ctx.fillStyle = '#eab628';
+      ctx.fillRect(0, 14, 64, 24);
+      ctx.fillRect(0, 56, 64, 22);
+      ctx.fillStyle = '#2c3036';
+      ctx.fillRect(0, 112, 64, 16);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    return tex;
+  }
+
+  private static createStallCounterTexture(maxAnisotropy: number): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      // Stainless steel tabletop + warm wooden Thai street-cart apron
+      ctx.fillStyle = '#c8cfd4';
+      ctx.fillRect(0, 0, 256, 26);
+      ctx.fillStyle = '#8b5e3c';
+      ctx.fillRect(0, 26, 256, 102);
+      // Warm Thai vinyl menu apron band on front
+      ctx.fillStyle = '#f5eedc';
+      ctx.fillRect(14, 40, 228, 62);
+      ctx.fillStyle = '#c2463a';
+      ctx.fillRect(24, 52, 92, 14);
+      ctx.fillStyle = '#1866a3';
+      ctx.fillRect(130, 52, 96, 14);
+      ctx.fillStyle = '#3b3733';
+      ctx.fillRect(24, 74, 180, 12);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    return tex;
+  }
+
   private static createCurbTexture(maxAnisotropy: number): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
     canvas.width = 256;
@@ -576,7 +1089,7 @@ export class BangsaenVerticalSlice {
         ctx.fillRect(x, 0, stripeW, canvas.height);
         idx++;
       }
-      ctx.fillStyle = 'rgba(0,0,0,0.18)';
+      ctx.fillStyle = 'rgba(0,0,0,0.22)';
       ctx.fillRect(0, canvas.height - 10, canvas.width, 10);
     }
     const tex = new THREE.CanvasTexture(canvas);
@@ -608,11 +1121,11 @@ export class BangsaenVerticalSlice {
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = '700 48px "Sarabun", "Tahoma", "Segoe UI", sans-serif';
-      ctx.fillText(title, canvas.width * 0.5, 78);
+      ctx.font = '700 44px "Sarabun", "Tahoma", "Segoe UI", sans-serif';
+      ctx.fillText(title, canvas.width * 0.5, 76);
 
       ctx.fillStyle = 'rgba(255,255,255,0.92)';
-      ctx.font = '700 26px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+      ctx.font = '700 24px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
       ctx.fillText(subtitle, canvas.width * 0.5, 134);
     }
     const tex = new THREE.CanvasTexture(canvas);

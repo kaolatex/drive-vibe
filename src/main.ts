@@ -279,6 +279,8 @@ function bootstrap(): void {
     isAdminMode: false,
   };
 
+  let smoothedFps = 60;
+
   const engine = new Engine({
     onFixedUpdate: (fixedDt) => {
       // Suspend driving physics controls on Title Screen, in Settings, in Admin Free-Cam, or Expanded Map
@@ -293,6 +295,9 @@ function bootstrap(): void {
       activeVehicle.fixedUpdate(input.getState(), fixedDt);
     },
     onRenderUpdate: (dt) => {
+      if (dt > 0.0005 && dt < 0.5) {
+        smoothedFps = THREE.MathUtils.lerp(smoothedFps, 1 / dt, 0.12);
+      }
       activeVehicle.update(dt);
       worldManager.update(dt);
 
@@ -361,6 +366,62 @@ function bootstrap(): void {
   });
 
   engine.start();
+
+  // Lightweight QA / telemetry bridge for Phase D route & FPS verification (zero runtime overhead)
+  (
+    window as unknown as {
+      __DRIVE_VIBE_QA__?: {
+        play: () => void;
+        teleport: (x: number, z: number, headingRad: number) => void;
+        setLighting: (presetId: LightingPresetId) => void;
+        getStats: () => {
+          fps: number;
+          calls: number;
+          triangles: number;
+          geometries: number;
+          textures: number;
+          screenMode: ScreenMode;
+          pos: { x: number; y: number; z: number };
+          heading: number;
+          speedKmh: number;
+        };
+      };
+    }
+  ).__DRIVE_VIBE_QA__ = {
+    play: () => {
+      enterPlayingMode();
+    },
+    teleport: (x: number, z: number, headingRad: number) => {
+      const dest = new THREE.Vector3(x, 0, z);
+      activeVehicle.setPose(dest, headingRad);
+      camera.snapToHeading(headingRad);
+      if (camera.isAdminMode()) {
+        camera.teleportAdminNear(dest, headingRad);
+      }
+    },
+    setLighting: (presetId: LightingPresetId) => {
+      setLightingPreset(presetId);
+    },
+    getStats: () => {
+      const phys = activeVehicle.getPhysicsState();
+      const info = scene.renderer.info;
+      return {
+        fps: Math.round(smoothedFps * 10) / 10,
+        calls: info.render.calls,
+        triangles: info.render.triangles,
+        geometries: info.memory.geometries,
+        textures: info.memory.textures,
+        screenMode,
+        pos: {
+          x: Math.round(phys.position.x * 100) / 100,
+          y: Math.round(phys.position.y * 100) / 100,
+          z: Math.round(phys.position.z * 100) / 100,
+        },
+        heading: Math.round(phys.heading * 1000) / 1000,
+        speedKmh: Math.round(phys.speedKmh * 10) / 10,
+      };
+    },
+  };
 
   // Clean shutdown on HMR or page unload
   window.addEventListener('beforeunload', () => {

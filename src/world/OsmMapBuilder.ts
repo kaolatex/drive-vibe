@@ -7,6 +7,8 @@ import {
 import { mountBangsaenRoundaboutLandmark, type BuiltLandmark } from './BangsaenLandmark';
 import {
   BangsaenVerticalSlice,
+  measurePerpDistToCoast,
+  solveBangsaenCoastalBands,
   type BuiltVerticalSlice,
 } from './BangsaenVerticalSlice';
 import { applyLightingPresetToWater } from './CoastalWaterShader';
@@ -302,9 +304,11 @@ export class OsmMapBuilder {
       group.add(landmark.group);
     }
 
-    // 9. Bangsaen 500m Beachfront Vertical Slice (curbs, bollards, sea benches, 3D awnings, Thai signs, crosswalks)
+    // 9. Bangsaen Spatial Layout Rev.3 3D Vertical Slice
+    //    (Blue pedestrian walk + grounded Som Tum stalls, Wonnapha seawall + granite rocks, open parking plazas, Thai signs)
     const verticalSlice: BuiltVerticalSlice | null = BangsaenVerticalSlice.build(
       data.roads,
+      localCoast,
       roundabout,
       maxAnisotropy,
     );
@@ -777,10 +781,15 @@ export class OsmMapBuilder {
                 const coastX = this.sampleCoastXAtZ(localCoast, bz);
                 const nearRoundabout =
                   roundabout !== null && Math.hypot(bx - roundabout.x, bz - roundabout.z) < 26.5;
+                // Keep East & South roundabout open parking plazas (?4) completely free of fill buildings
+                const inRoundaboutParkingPlaza =
+                  (bx >= 158 && bx <= 186 && bz >= -71 && bz <= -41) ||
+                  (bx >= 108 && bx <= 142 && bz >= -48 && bz <= -19);
 
                 if (
                   bx > coastX + 19 &&
                   !nearRoundabout &&
+                  !inRoundaboutParkingPlaza &&
                   !isOccupied(bx, bz) &&
                   !footprintHitsRoad(bx, bz, w, depth, rotY)
                 ) {
@@ -1047,14 +1056,19 @@ export class OsmMapBuilder {
       matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
     };
 
-    // Layer A: Lush coastal coconut palm corridor along BOTH Upper (`36817678`) and Lower (`154652978`) Bangsaen Sai 1
+    // Layer A: Adaptive Spatial Layout Rev.3 Palm Belts along Upper (`36817678`) & Wonnapha (`154652978`)
+    // - Upper Bangsaen (`36817678`): TWO distinct organic coconut palm belts
+    //     1) Green Median Belt separating Red Khao Sam Muk road from Blue pedestrian walkway
+    //     2) Green Seaward Belt bordering golden Bangsaen sand (ZERO palms inside 6.0m open walk lane or stalls!)
+    // - Wonnapha (`154652978`): Sparser natural seaside palm pockets between paver road and seawall (never clipping seawall!)
     const beachfrontRoads = roads.filter((r) => r.id === 154652978 || r.id === 36817678);
     for (const beachRoad of beachfrontRoads) {
       if (beachRoad.points.length < 2) continue;
-      const ROADSIDE_PALM_SPACING = 5.2;
+      const isUpperBangsaen = beachRoad.id === 36817678;
+      const ROADSIDE_PALM_SPACING = isUpperBangsaen ? 5.6 : 15.5;
       const halfRoadW =
         beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
-      let accum = 2.0;
+      let accum = isUpperBangsaen ? 3.0 : 9.0;
 
       for (let i = 0; i < beachRoad.points.length - 1; i++) {
         if (matrices.length >= MAX_PALM_INSTANCES) break;
@@ -1085,40 +1099,67 @@ export class OsmMapBuilder {
             const h2 = this.hash2D(rz * 0.81, rx * 0.57);
             const h3 = this.hash2D(rx * 1.37, rz * 0.93);
 
-            // Row 1: Lush promenade palms hugging the seaward edge of Bangsaen Sai 1
-            const jitter1 = (h2 - 0.5) * 1.8;
-            const dist1 = halfRoadW + 1.4 + h1 * 2.0;
-            tryAddPalm(
-              rx + seaX * dist1 + ux * jitter1,
-              rz + seaZ * dist1 + uz * jitter1,
-              h1,
-              h2,
-              h3,
-            );
+            if (isUpperBangsaen) {
+              const avail = measurePerpDistToCoast(localCoast, rx, rz) - halfRoadW;
+              const bands = solveBangsaenCoastalBands(avail);
 
-            // Row 2: Secondary beachfront grove cluster shading the beach umbrellas
-            if (h1 > 0.28) {
+              // Belt 1: Green Median Palm Grove separating Red Khao Sam Muk road from Blue walkway
+              if (h1 > 0.14) {
+                const minMed = halfRoadW + 2.2;
+                const maxMed = Math.max(minMed + 1.0, halfRoadW + bands.palmMedian - 1.5);
+                const distMed = THREE.MathUtils.lerp(minMed, maxMed, h2);
+                const jitterMed = (h3 - 0.5) * 2.4;
+                tryAddPalm(
+                  rx + seaX * distMed + ux * jitterMed,
+                  rz + seaZ * distMed + uz * jitterMed,
+                  h1,
+                  h2,
+                  h3,
+                );
+              }
+
+              // Belt 2: Seaward Green Palm Belt bordering golden Bangsaen sand (strictly WEST of Blue stalls)
               const h4 = this.hash2D(rx * 1.91, rz * 0.43);
-              const dist2 = halfRoadW + 6.2 + h4 * 4.8;
-              const jitter2 = (h3 - 0.5) * 3.0;
-              tryAddPalm(
-                rx + seaX * dist2 + ux * jitter2,
-                rz + seaZ * dist2 + uz * jitter2,
-                h4,
-                h1,
-                h2,
-              );
+              if (h4 > 0.18) {
+                const blueOuter =
+                  halfRoadW + bands.palmMedian + bands.stallEast + bands.openWalk + bands.stallWest;
+                const minSea = blueOuter + 1.5;
+                const maxSea = Math.max(minSea + 1.2, blueOuter + bands.palmWest - 1.2);
+                const distSea = THREE.MathUtils.lerp(minSea, maxSea, h1);
+                const jitterSea = (h2 - 0.5) * 2.8;
+                tryAddPalm(
+                  rx + seaX * distSea + ux * jitterSea,
+                  rz + seaZ * distSea + uz * jitterSea,
+                  h4,
+                  h1,
+                  h2,
+                );
+              }
+            } else {
+              // Wonnapha Beachfront: sparser organic palm pockets tucked neatly along the 3.4m promenade
+              // shoulder (inside seawall at halfRoadW + 3.4m), leaving clear ocean & rock-armor sightlines
+              if (h1 > 0.25) {
+                const jitter = (h2 - 0.5) * 4.5;
+                const distWon = halfRoadW + 1.85 + h1 * 0.85;
+                tryAddPalm(
+                  rx + seaX * distWon + ux * jitter,
+                  rz + seaZ * distWon + uz * jitter,
+                  h1,
+                  h2,
+                  h3,
+                );
+              }
             }
           }
 
-          d += ROADSIDE_PALM_SPACING;
+          d += ROADSIDE_PALM_SPACING * (0.85 + this.hash2D(rx * 0.37, rz * 0.61) * 0.35);
         }
         accum = d - segLen;
       }
     }
 
-    // Layer B: Additional coastal fill clusters along the real OSM coastline (Upper & Lower Bangsaen)
-    const UPPER_PALM_SPACING = 9.5;
+    // Layer B: Additional organic palm pockets strictly along Upper Bangsaen Beach (`z <= -100`, NEVER on Wonnapha rocks!)
+    const UPPER_PALM_SPACING = 11.5;
     let accum = 4.0;
 
     for (let i = 0; i < localCoast.length - 1; i++) {
@@ -1128,7 +1169,7 @@ export class OsmMapBuilder {
       const b = localCoast[i + 1];
       const maxSegZ = Math.max(a[1], b[1]);
       const minSegZ = Math.min(a[1], b[1]);
-      if (maxSegZ < -1450 || minSegZ > 1580) continue;
+      if (maxSegZ < -1450 || minSegZ > -100) continue;
 
       const dx = b[0] - a[0];
       const dz = b[1] - a[1];
@@ -1145,12 +1186,13 @@ export class OsmMapBuilder {
         const baseX = a[0] + ux * d;
         const baseZ = a[1] + uz * d;
 
-        if (baseZ >= -1450 && baseZ <= 1550) {
+        if (baseZ >= -1450 && baseZ <= -105) {
           const h1 = this.hash2D(baseX + 19.3, baseZ - 11.7);
           const h2 = this.hash2D(baseZ * 0.8 + 7.1, baseX * 0.6);
           const h3 = this.hash2D(baseX * 1.4 - 5.2, baseZ * 1.1);
-          const inlandDist = 14.5 + h1 * 5.5;
-          const jitterAlong = (h2 - 0.5) * 3.8;
+          // Stay in the seaward palm belt (14..21m inland from coastline, cleanly clear of the Blue walkway)
+          const inlandDist = 15.0 + h1 * 5.0;
+          const jitterAlong = (h2 - 0.5) * 4.2;
           tryAddPalm(
             baseX + inX * inlandDist + ux * jitterAlong,
             baseZ + inZ * inlandDist + uz * jitterAlong,
@@ -1242,18 +1284,21 @@ export class OsmMapBuilder {
       matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
     };
 
-    // Layer A: Promenade-side beach vendor clusters hugging the seaward side of Bangsaen Sai 1 (Upper + Lower)
+    // Layer A: Bangsaen Beach umbrellas strictly inside Band 5 (Golden Sand west of Seaward Palm Belt)
+    // - Upper Bangsaen (`36817678`): ZERO umbrellas in the Blue pedestrian walk or on roads!
+    // - Wonnapha (`154652978`): Stops umbrellas past `z > 30` so Wonnapha's seawall & coastal rocks stay visually distinct!
     const beachfrontRoads = roads.filter((r) => r.id === 154652978 || r.id === 36817678);
-    const UMBRELLA_SPACING = 3.2;
+    const UMBRELLA_SPACING = 3.4;
     const BLOCK_CYCLE = 48;
-    const BLOCK_FILL = 34;
+    const BLOCK_FILL = 32;
 
     for (const beachRoad of beachfrontRoads) {
       if (beachRoad.points.length < 2 || matrices.length >= MAX_UMBRELLA_INSTANCES) continue;
+      const isUpperBangsaen = beachRoad.id === 36817678;
       const halfRoadW =
         beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
       let totalAlong = 0;
-      let accum = 2.5;
+      let accum = 4.0;
 
       for (let i = 0; i < beachRoad.points.length - 1; i++) {
         if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
@@ -1280,23 +1325,38 @@ export class OsmMapBuilder {
           const rx = a[0] + ux * d;
           const rz = a[1] + uz * d;
 
-          if (rz >= -1420 && rz <= 1520 && distPos % BLOCK_CYCLE < BLOCK_FILL) {
-            const clusterId = Math.floor(distPos / BLOCK_CYCLE);
-            const rowCount = clusterId % 2 === 0 ? 3 : 2;
-            for (let row = 0; row < rowCount; row++) {
-              if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
-              const h1 = this.hash2D(rx + row * 13.7, rz - row * 29.1);
-              const h2 = this.hash2D(rz * 0.7 + row * 5.3, rx * 0.9);
-              // Sit neatly seaward of the 3m red-grey promenade walkway right under the coconut palms
-              const seaDist = halfRoadW + 5.2 + row * 3.8 + (h1 - 0.5) * 0.6;
-              tryAddUmbrella(
-                rx + seaX * seaDist,
-                rz + seaZ * seaDist,
-                seaFacingYaw,
-                h1,
-                h2,
-              );
+          if (isUpperBangsaen) {
+            if (rz >= -1420 && rz <= -108 && distPos % BLOCK_CYCLE < BLOCK_FILL) {
+              const avail = measurePerpDistToCoast(localCoast, rx, rz) - halfRoadW;
+              const bands = solveBangsaenCoastalBands(avail);
+              const sandInner =
+                halfRoadW +
+                bands.palmMedian +
+                bands.stallEast +
+                bands.openWalk +
+                bands.stallWest +
+                bands.palmWest +
+                2.2;
+              const sandOuter = halfRoadW + avail - 6.0;
+              if (sandOuter > sandInner + 2.0) {
+                const clusterId = Math.floor(distPos / BLOCK_CYCLE);
+                const rowCount = clusterId % 2 === 0 ? 3 : 2;
+                for (let row = 0; row < rowCount; row++) {
+                  if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
+                  const h1 = this.hash2D(rx + row * 13.7, rz - row * 29.1);
+                  const h2 = this.hash2D(rz * 0.7 + row * 5.3, rx * 0.9);
+                  const tRow = rowCount > 1 ? row / (rowCount - 1) : 0.5;
+                  const seaDist = THREE.MathUtils.lerp(sandInner, sandOuter, tRow) + (h1 - 0.5) * 0.7;
+                  tryAddUmbrella(rx + seaX * seaDist, rz + seaZ * seaDist, seaFacingYaw, h1, h2);
+                }
+              }
             }
+          } else if (rz >= -48 && rz <= 30 && distPos % BLOCK_CYCLE < 22) {
+            // Subtle transition pocket near roundabout corner ONLY; ZERO umbrellas along Wonnapha seawall/rocks (z > 30)
+            const h1 = this.hash2D(rx + 13.7, rz - 29.1);
+            const h2 = this.hash2D(rz * 0.7 + 5.3, rx * 0.9);
+            const seaDist = halfRoadW + 9.5 + h1 * 4.0;
+            tryAddUmbrella(rx + seaX * seaDist, rz + seaZ * seaDist, seaFacingYaw, h1, h2);
           }
 
           d += UMBRELLA_SPACING;
@@ -1306,7 +1366,7 @@ export class OsmMapBuilder {
       }
     }
 
-    // Layer B: Shoreline-side vendor clusters where the beach sand is wide (fills seaward half cleanly)
+    // Layer B: Shoreline-side vendor clusters strictly on Upper Bangsaen Beach (`z <= -100`)
     let totalAlong = 0;
     let accum = 4.0;
     for (let i = 0; i < localCoast.length - 1; i++) {
@@ -1316,7 +1376,7 @@ export class OsmMapBuilder {
       const b = localCoast[i + 1];
       const maxSegZ = Math.max(a[1], b[1]);
       const minSegZ = Math.min(a[1], b[1]);
-      if (maxSegZ < -1400 || minSegZ > 1540) continue;
+      if (maxSegZ < -1400 || minSegZ > -100) continue;
 
       const dx = b[0] - a[0];
       const dz = b[1] - a[1];
@@ -1335,12 +1395,12 @@ export class OsmMapBuilder {
         const baseX = a[0] + ux * d;
         const baseZ = a[1] + uz * d;
 
-        if (baseZ >= -1380 && baseZ <= 1520 && (distPos + 14) % BLOCK_CYCLE < 30) {
+        if (baseZ >= -1380 && baseZ <= -105 && (distPos + 14) % BLOCK_CYCLE < 28) {
           for (const row of [0, 1]) {
             if (matrices.length >= MAX_UMBRELLA_INSTANCES) break;
             const h1 = this.hash2D(baseX + row * 17.3, baseZ - row * 23.1);
             const h2 = this.hash2D(baseZ * 0.7 + row * 9.1, baseX * 0.9);
-            const inlandDist = 8.5 + row * 4.0 + (h1 - 0.5) * 0.65;
+            const inlandDist = 7.5 + row * 3.8 + (h1 - 0.5) * 0.65;
             tryAddUmbrella(
               baseX + inX * inlandDist,
               baseZ + inZ * inlandDist,
@@ -1351,7 +1411,7 @@ export class OsmMapBuilder {
           }
         }
 
-        d += 3.5;
+        d += 3.6;
       }
       accum = d - segLen;
       totalAlong += segLen;
