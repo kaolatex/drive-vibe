@@ -5,6 +5,10 @@ import {
   type LightingPreset,
 } from '../core/LightingPresets';
 import { mountBangsaenRoundaboutLandmark, type BuiltLandmark } from './BangsaenLandmark';
+import {
+  BangsaenVerticalSlice,
+  type BuiltVerticalSlice,
+} from './BangsaenVerticalSlice';
 import { applyLightingPresetToWater } from './CoastalWaterShader';
 import {
   buildInstancedAssetGroup,
@@ -298,6 +302,16 @@ export class OsmMapBuilder {
       group.add(landmark.group);
     }
 
+    // 9. Bangsaen 500m Beachfront Vertical Slice (curbs, bollards, sea benches, 3D awnings, Thai signs, crosswalks)
+    const verticalSlice: BuiltVerticalSlice | null = BangsaenVerticalSlice.build(
+      data.roads,
+      roundabout,
+      maxAnisotropy,
+    );
+    if (verticalSlice) {
+      group.add(verticalSlice.group);
+    }
+
     const update = (dt: number): void => {
       matSet.water.uniforms.uTime.value += dt;
     };
@@ -313,6 +327,7 @@ export class OsmMapBuilder {
     const dispose = (): void => {
       disposed = true;
       landmark?.dispose();
+      verticalSlice?.dispose();
       for (const instGroup of managedInstancedGroups) {
         group.remove(instGroup.group);
         instGroup.dispose();
