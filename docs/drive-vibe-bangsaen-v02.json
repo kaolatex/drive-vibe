@@ -1,0 +1,321 @@
+{
+  "version": "0.2-concept",
+  "status": "design_reference_not_survey",
+  "origin": {
+    "lat": 13.283286,
+    "lon": 100.915066
+  },
+  "axes": {
+    "x": "east",
+    "z": "south",
+    "units": "meters",
+    "note": "Approximate local projection; adapt axes and scale to engine. Elevation not surveyed."
+  },
+  "anchors": [
+    {
+      "id": "B01",
+      "name": "วงเวียนบางแสน",
+      "lat": 13.283286,
+      "lon": 100.915066,
+      "local": {
+        "x": 0.0,
+        "z": -0.0
+      },
+      "elevation": null
+    },
+    {
+      "id": "B02",
+      "name": "ศาลเจ้าพ่อแสน",
+      "lat": 13.292568,
+      "lon": 100.907435,
+      "local": {
+        "x": -826.8,
+        "z": -1033.3
+      },
+      "elevation": null
+    },
+    {
+      "id": "B03",
+      "name": "แหลมแท่น",
+      "lat": 13.298144,
+      "lon": 100.902385,
+      "local": {
+        "x": -1373.9,
+        "z": -1654.0
+      },
+      "elevation": null
+    },
+    {
+      "id": "B04",
+      "name": "หาดวอนนภา",
+      "lat": 13.274256,
+      "lon": 100.920818,
+      "local": {
+        "x": 623.2,
+        "z": 1005.2
+      },
+      "elevation": null
+    },
+    {
+      "id": "B05",
+      "name": "สะพานปลาหาดวอนนภา",
+      "lat": 13.268545,
+      "lon": 100.921406,
+      "local": {
+        "x": 686.9,
+        "z": 1641.0
+      },
+      "elevation": null
+    },
+    {
+      "id": "B06",
+      "name": "เขาสามมุข",
+      "lat": 13.31,
+      "lon": 100.904444,
+      "local": {
+        "x": -1150.8,
+        "z": -2973.8
+      },
+      "elevation": null
+    },
+    {
+      "id": "B07",
+      "name": "จุดชมวิวเขาสามมุข",
+      "lat": 13.315266,
+      "lon": 100.902387,
+      "local": {
+        "x": -1373.7,
+        "z": -3560.0
+      },
+      "elevation": null
+    },
+    {
+      "id": "B08",
+      "name": "ตลาดหนองมน",
+      "lat": 13.280065,
+      "lon": 100.93626,
+      "local": {
+        "x": 2296.2,
+        "z": 358.6
+      },
+      "elevation": null
+    },
+    {
+      "id": "B09",
+      "name": "หน้าโรงแรม S2",
+      "lat": 13.298504,
+      "lon": 100.901558,
+      "local": {
+        "x": -1463.5,
+        "z": -1694.1
+      },
+      "elevation": null
+    },
+    {
+      "id": "B10",
+      "name": "หน้า Heritage",
+      "lat": 13.29145,
+      "lon": 100.908048,
+      "local": {
+        "x": -760.3,
+        "z": -908.8
+      },
+      "elevation": null
+    }
+  ],
+  "zones": [
+    {
+      "id": "Z01",
+      "name": "วงเวียนบางแสน",
+      "anchorIds": [
+        "B01"
+      ],
+      "type": "landmark",
+      "visual": "วงเวียน จุดเปลี่ยนจากถนนเข้าหาด; ประติมากรรมและสวนกลาง",
+      "placementRule": "วงเวียนและทางเข้าต้องอ่านออกจากระดับคนขับ; ตรวจช่องทางจริงก่อนวาง",
+      "buildingHeightDesignMeters": [
+        2,
+        4
+      ],
+      "props": [
+        "palm",
+        "hedge",
+        "streetlight"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z02",
+      "name": "หาดบางแสนตอนกลาง",
+      "anchorIds": [
+        "B01",
+        "B10"
+      ],
+      "type": "beachfront",
+      "visual": "ถนนเลียบหาด ทางเดิน ร่มและเก้าอี้ผ้าใบ",
+      "placementRule": "ทะเลอยู่ฝั่งตะวันตกโดยภาพรวม; ตรวจด้านถนนตามแนวจริง",
+      "buildingHeightDesignMeters": [
+        2,
+        4
+      ],
+      "props": [
+        "umbrella",
+        "chair",
+        "palm",
+        "bench"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z03",
+      "name": "หน้า S2 และแหลมแท่น",
+      "anchorIds": [
+        "B09",
+        "B03"
+      ],
+      "type": "cape",
+      "visual": "ลานริมทะเลและพื้นที่เปิดรับลม",
+      "placementRule": "รักษาช่องมองทะเล ไม่เติมตึกบังลาน",
+      "buildingHeightDesignMeters": [
+        1,
+        3
+      ],
+      "props": [
+        "railing",
+        "plaza",
+        "rock",
+        "palm"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z04",
+      "name": "เขาสามมุข",
+      "anchorIds": [
+        "B06",
+        "B07",
+        "B02"
+      ],
+      "type": "hill",
+      "visual": "ถนนโค้งเลียบเนิน จุดชมวิวและศาล",
+      "placementRule": "ใช้ DEM ก่อนสร้างความชัน; ถนนไม่ลอยเหนือพื้น",
+      "buildingHeightDesignMeters": [
+        1,
+        3
+      ],
+      "props": [
+        "rock",
+        "tree",
+        "railing",
+        "shrine"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z05",
+      "name": "หาดวอนนภา",
+      "anchorIds": [
+        "B04",
+        "B05"
+      ],
+      "type": "fishing_coast",
+      "visual": "ชายฝั่งชุมชนประมงและสะพานปลา",
+      "placementRule": "เน้นทางเดินและบรรยากาศชุมชน ไม่ใช้ร่มเต็มหาดทุกช่วง",
+      "buildingHeightDesignMeters": [
+        1,
+        3
+      ],
+      "props": [
+        "pier",
+        "fishing_boat",
+        "shophouse"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z06",
+      "name": "ถนนเชื่อมวงเวียน–สุขุมวิท",
+      "anchorIds": [
+        "B01",
+        "B08"
+      ],
+      "type": "commercial",
+      "visual": "ถนนสายหลักเชื่อมเมือง ตึกแถวและร้านค้า",
+      "placementRule": "รักษาทิศทางถนนจาก OSM; ความกว้างต้องตรวจจากภาพ",
+      "buildingHeightDesignMeters": [
+        2,
+        4
+      ],
+      "props": [
+        "shophouse",
+        "sign",
+        "utility_pole"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z07",
+      "name": "ตลาดหนองมน",
+      "anchorIds": [
+        "B08"
+      ],
+      "type": "market",
+      "visual": "ตลาดริมถนน ร้านค้าและแผงขายของ",
+      "placementRule": "แยกพื้นที่ตลาดจากถนนหลัก; ห้ามแผงขวางช่องจราจร",
+      "buildingHeightDesignMeters": [
+        1,
+        3
+      ],
+      "props": [
+        "market_stall",
+        "awning",
+        "sign"
+      ],
+      "polygon": null
+    },
+    {
+      "id": "Z08",
+      "name": "ย่านบูรพาและถนนซอย",
+      "anchorIds": [
+        "B04"
+      ],
+      "type": "urban",
+      "visual": "ย่านมหาวิทยาลัย หอพัก ร้านอาหารและซอย",
+      "placementRule": "กำหนดขอบเขตจริงภายหลัง; ไม่ใช้ B04 เป็นพิกัดมหาวิทยาลัย",
+      "buildingHeightDesignMeters": [
+        2,
+        5
+      ],
+      "props": [
+        "dorm",
+        "shophouse",
+        "tree"
+      ],
+      "polygon": null
+    }
+  ],
+  "roadWidthDesignMeters": {
+    "beachfront": [
+      7,
+      10
+    ],
+    "commercial": [
+      8,
+      14
+    ],
+    "local": [
+      4,
+      7
+    ],
+    "hill": [
+      5,
+      7
+    ]
+  },
+  "notes": [
+    "All widths and building heights are proposed game-design ranges, not measured.",
+    "Anchors inherited from v0.1; verify each against map before using.",
+    "Zone anchor lists are associations, not boundaries or road paths.",
+    "No surveyed road geometry or elevation included."
+  ]
+}
