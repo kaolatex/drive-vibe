@@ -1,5 +1,12 @@
 import './style.css';
 
+// Prevent iOS Safari / mobile pinch-zoom and double-tap zoom globally before route split
+const preventZoom = (event: Event): void => {
+  event.preventDefault();
+};
+document.addEventListener('gesturestart', preventZoom, { passive: false });
+document.addEventListener('dblclick', preventZoom, { passive: false });
+
 /**
  * Early URL Query Router (Zero-Three.js Smartphone Controller Boot):
  * Detects `?mode=controller&room=XXXX` before importing Three.js, WebGL, or 3D map assets

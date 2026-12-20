@@ -60,6 +60,7 @@ export interface HudCallbacks {
   onSelectLobbyScene?: (scene: LobbySceneId) => void;
   onSelectLighting?: (preset: LightingPresetId) => void;
   onToggleAutoTimeCycle?: (enabled: boolean) => void;
+  onToggleFpsCounter?: (enabled: boolean) => void;
   onToggleMute?: () => void;
   onMasterVolumeChange?: (volume: number) => void;
   onTogglePointerLock?: () => void;
@@ -90,6 +91,10 @@ export interface HudTelemetry {
   adminFlySpeed: number;
   lightingPreset: LightingPresetId;
   autoTimeCycle: boolean;
+  fpsCounterEnabled: boolean;
+  fpsValue: number;
+  frameTimeMs: number;
+  drawCalls: number;
   mobileGuiEnabled: boolean;
   minimapExpanded: boolean;
   phoneHostStatus: PhoneConnectionStatus;
@@ -205,6 +210,10 @@ export class HUD {
 
   // Minimal In-Game HUD elements
   private readonly inGameLayerEl: HTMLElement;
+  private readonly fpsChipEl: HTMLElement;
+  private readonly fpsValueEl: HTMLElement;
+  private readonly frameMsValueEl: HTMLElement;
+  private readonly drawCallsValueEl: HTMLElement;
   private readonly settingsTriggerBtn: HTMLButtonElement;
   private readonly adminPillEl: HTMLElement;
   private readonly speedValueEl: HTMLElement;
@@ -225,6 +234,7 @@ export class HUD {
   private readonly settingsSessionLobbyEl: HTMLElement;
   private readonly lightingGroupEl: HTMLElement;
   private readonly timeCycleBtn: HTMLButtonElement;
+  private readonly fpsCounterBtn: HTMLButtonElement;
   private readonly graphicsGroupEl: HTMLElement;
   private readonly muteToggleBtn: HTMLButtonElement;
   private readonly volumeSliderEl: HTMLInputElement;
@@ -282,6 +292,10 @@ export class HUD {
   private lastAdminSpeed = -1;
   private lastLightingPreset: LightingPresetId | null = null;
   private lastAutoTimeCycle: boolean | null = null;
+  private lastFpsCounterEnabled: boolean | null = null;
+  private lastFpsDisplay = '';
+  private lastFrameMsDisplay = '';
+  private lastDrawCallsDisplay = '';
   private lastMobileGui: boolean | null = null;
   private lastMinimapExpanded = false;
   private lastPhoneHostStatus: PhoneConnectionStatus | null = null;
@@ -502,6 +516,23 @@ export class HUD {
 
       <!-- 2. ULTRA-CLEAN IN-GAME HUD (Low Foveal Load — Telemetry + Menu Only) -->
       <div class="hud-overlay" data-ui="ingame-hud" hidden>
+        <div class="hud-top-left">
+          <div class="hud-fps-chip" data-ui="fps-chip" hidden aria-label="Performance metrics">
+            <span class="hud-fps-item">
+              <span class="hud-fps-val" data-hud="fps-val">60</span>
+              <span class="hud-fps-label">FPS</span>
+            </span>
+            <span class="hud-fps-item">
+              <span class="hud-fps-val" data-hud="frame-ms">16.7</span>
+              <span class="hud-fps-label">MS</span>
+            </span>
+            <span class="hud-fps-item">
+              <span class="hud-fps-val" data-hud="draw-calls">0</span>
+              <span class="hud-fps-label">DRAW</span>
+            </span>
+          </div>
+        </div>
+
         <div class="hud-top-right">
           <div class="hud-admin-pill" data-ui="admin-pill" hidden>ADMIN FLY · F TO EXIT</div>
           <button
@@ -650,6 +681,16 @@ export class HUD {
               </div>
 
               <div class="fh-row" style="--r:2">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">FPS Counter</span>
+                  <span class="fh-row-desc">แสดงตัวเลข FPS, frame time (ms) และจำนวน Draw calls มุมจอบน</span>
+                </div>
+                <button type="button" class="settings-toggle-btn" data-ui="settings-fps-counter" aria-pressed="false">
+                  FPS COUNTER: OFF
+                </button>
+              </div>
+
+              <div class="fh-row" style="--r:3">
                 <div class="fh-row-meta">
                   <span class="fh-row-title">Graphics Quality</span>
                   <span class="fh-row-desc">ปรับคุณภาพเงา MSAA และ Bloom เพื่อคุมเฟรมเรต</span>
@@ -903,6 +944,10 @@ export class HUD {
 
     // Bind In-Game & Settings DOM references
     this.inGameLayerEl = this.query('[data-ui="ingame-hud"]');
+    this.fpsChipEl = this.query('[data-ui="fps-chip"]');
+    this.fpsValueEl = this.query('[data-hud="fps-val"]');
+    this.frameMsValueEl = this.query('[data-hud="frame-ms"]');
+    this.drawCallsValueEl = this.query('[data-hud="draw-calls"]');
     this.settingsTriggerBtn = this.query('[data-ui="settings-trigger"]') as HTMLButtonElement;
     this.adminPillEl = this.query('[data-ui="admin-pill"]');
     this.telemetryBoxEl = this.query('[data-ui="telemetry-box"]');
@@ -927,6 +972,7 @@ export class HUD {
     }
     this.lightingGroupEl = this.query('[data-ui="settings-lighting"]');
     this.timeCycleBtn = this.query('[data-ui="settings-time-cycle"]') as HTMLButtonElement;
+    this.fpsCounterBtn = this.query('[data-ui="settings-fps-counter"]') as HTMLButtonElement;
     this.graphicsGroupEl = this.query('[data-ui="settings-graphics"]');
     this.muteToggleBtn = this.query('[data-ui="settings-mute"]') as HTMLButtonElement;
     this.volumeSliderEl = this.query('[data-ui="volume-slider"]') as HTMLInputElement;
@@ -991,6 +1037,7 @@ export class HUD {
     this.backToTitleBtn.addEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.addEventListener('click', this.handleMuteClick);
     this.timeCycleBtn.addEventListener('click', this.handleTimeCycleClick);
+    this.fpsCounterBtn.addEventListener('click', this.handleFpsCounterClick);
     this.volumeSliderEl.addEventListener('input', this.handleVolumeInput);
     this.pointerLockBtn.addEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.addEventListener('click', this.handleAdminClick);
@@ -1174,6 +1221,16 @@ export class HUD {
       this.timeCycleBtn.setAttribute('aria-pressed', String(data.autoTimeCycle));
     }
 
+    if (data.fpsCounterEnabled !== this.lastFpsCounterEnabled) {
+      this.lastFpsCounterEnabled = data.fpsCounterEnabled;
+      this.fpsCounterBtn.textContent = data.fpsCounterEnabled
+        ? 'FPS COUNTER: ON'
+        : 'FPS COUNTER: OFF';
+      this.fpsCounterBtn.classList.toggle('is-active', data.fpsCounterEnabled);
+      this.fpsCounterBtn.setAttribute('aria-pressed', String(data.fpsCounterEnabled));
+      this.fpsChipEl.hidden = !data.fpsCounterEnabled;
+    }
+
     if (data.graphicsQuality !== this.lastGraphicsQuality) {
       this.lastGraphicsQuality = data.graphicsQuality;
       for (const [id, btn] of this.graphicsButtonMap) {
@@ -1277,6 +1334,24 @@ export class HUD {
     // 6. In-Game Telemetry
     if (data.screenMode !== 'playing') return;
 
+    if (data.fpsCounterEnabled) {
+      const fpsText = String(Math.round(data.fpsValue));
+      if (fpsText !== this.lastFpsDisplay) {
+        this.lastFpsDisplay = fpsText;
+        this.fpsValueEl.textContent = fpsText;
+      }
+      const msText = data.frameTimeMs.toFixed(1);
+      if (msText !== this.lastFrameMsDisplay) {
+        this.lastFrameMsDisplay = msText;
+        this.frameMsValueEl.textContent = msText;
+      }
+      const drawText = String(data.drawCalls);
+      if (drawText !== this.lastDrawCallsDisplay) {
+        this.lastDrawCallsDisplay = drawText;
+        this.drawCallsValueEl.textContent = drawText;
+      }
+    }
+
     const speedText = String(Math.round(data.speedKmh));
     if (speedText !== this.lastSpeedText) {
       this.lastSpeedText = speedText;
@@ -1341,6 +1416,7 @@ export class HUD {
     this.backToTitleBtn.removeEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.removeEventListener('click', this.handleMuteClick);
     this.timeCycleBtn.removeEventListener('click', this.handleTimeCycleClick);
+    this.fpsCounterBtn.removeEventListener('click', this.handleFpsCounterClick);
     this.volumeSliderEl.removeEventListener('input', this.handleVolumeInput);
     this.pointerLockBtn.removeEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
@@ -1710,6 +1786,11 @@ export class HUD {
   private readonly handleTimeCycleClick = (): void => {
     this.timeCycleBtn.blur();
     this.callbacks.onToggleAutoTimeCycle?.(!this.lastAutoTimeCycle);
+  };
+
+  private readonly handleFpsCounterClick = (): void => {
+    this.fpsCounterBtn.blur();
+    this.callbacks.onToggleFpsCounter?.(!this.lastFpsCounterEnabled);
   };
 
   private readonly handleGraphicsClick = (event: MouseEvent): void => {

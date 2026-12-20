@@ -27,6 +27,25 @@ const BANGSAEN_ROUNDABOUT_POS = new THREE.Vector3(130.27, 0, -69.97);
 const BANGSAEN_SHOWCASE_POS = new THREE.Vector3(86.2, 0, -64.6);
 const BANGSAEN_SHOWCASE_HEADING = Math.atan2(15.4, -10.6);
 
+const FPS_COUNTER_STORAGE_KEY = 'drivevibe_fps_counter';
+const FPS_HUD_UPDATE_INTERVAL_SEC = 0.4;
+
+function loadFpsCounterPref(): boolean {
+  try {
+    return window.localStorage.getItem(FPS_COUNTER_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveFpsCounterPref(enabled: boolean): void {
+  try {
+    window.localStorage.setItem(FPS_COUNTER_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -51,6 +70,7 @@ export function bootGame(): void {
   let audioMuted = false;
   let masterVolume = 1.0;
   let mobileGuiEnabled = detectTouchDevice();
+  let fpsCounterEnabled = loadFpsCounterPref();
   let graphicsQuality: GraphicsQuality = scene.getGraphicsQuality();
   let mapLoaded = false;
 
@@ -295,6 +315,10 @@ export function bootGame(): void {
     },
     onSelectLighting: setLightingPreset,
     onToggleAutoTimeCycle: setAutoTimeCycle,
+    onToggleFpsCounter: (enabled) => {
+      fpsCounterEnabled = enabled;
+      saveFpsCounterPref(enabled);
+    },
     onToggleMute: toggleMute,
     onMasterVolumeChange: setMasterVolume,
     onTogglePointerLock: () => {
@@ -396,6 +420,10 @@ export function bootGame(): void {
     adminFlySpeed: camera.getAdminFlySpeed(),
     lightingPreset: scene.getLightingPreset().id,
     autoTimeCycle: scene.isAutoTimeCycle(),
+    fpsCounterEnabled,
+    fpsValue: 60,
+    frameTimeMs: 16.7,
+    drawCalls: 0,
     mobileGuiEnabled,
     minimapExpanded: minimap.isExpanded(),
     phoneHostStatus,
@@ -410,6 +438,11 @@ export function bootGame(): void {
   };
 
   let smoothedFps = 60;
+  let fpsAccumSec = 0;
+  let fpsAccumFrames = 0;
+  let hudSampleFps = 60;
+  let hudSampleFrameMs = 16.7;
+  let hudSampleDrawCalls = 0;
 
   const engine = new Engine({
     onFixedUpdate: (fixedDt) => {
@@ -428,6 +461,15 @@ export function bootGame(): void {
     onRenderUpdate: (dt) => {
       if (dt > 0.0005 && dt < 0.5) {
         smoothedFps = THREE.MathUtils.lerp(smoothedFps, 1 / dt, 0.12);
+        fpsAccumSec += dt;
+        fpsAccumFrames += 1;
+        if (fpsAccumSec >= FPS_HUD_UPDATE_INTERVAL_SEC) {
+          hudSampleFps = fpsAccumFrames / fpsAccumSec;
+          hudSampleFrameMs = (fpsAccumSec / fpsAccumFrames) * 1000;
+          hudSampleDrawCalls = scene.renderer.info.render.calls;
+          fpsAccumSec = 0;
+          fpsAccumFrames = 0;
+        }
       }
 
       const cycleState = scene.updateTimeCycle(dt);
@@ -487,6 +529,10 @@ export function bootGame(): void {
       hudTelemetry.adminFlySpeed = camera.getAdminFlySpeed();
       hudTelemetry.lightingPreset = scene.getLightingPreset().id;
       hudTelemetry.autoTimeCycle = scene.isAutoTimeCycle();
+      hudTelemetry.fpsCounterEnabled = fpsCounterEnabled;
+      hudTelemetry.fpsValue = hudSampleFps;
+      hudTelemetry.frameTimeMs = hudSampleFrameMs;
+      hudTelemetry.drawCalls = hudSampleDrawCalls;
       hudTelemetry.mobileGuiEnabled = mobileGuiEnabled;
       hudTelemetry.minimapExpanded = minimap.isExpanded();
       hudTelemetry.phoneHostStatus = phoneHostStatus;

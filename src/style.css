@@ -25,6 +25,7 @@ body,
   background-color: #0d0f12;
   font-family: var(--font-ui);
   -webkit-font-smoothing: antialiased;
+  touch-action: manipulation;
   user-select: none;
   -webkit-user-select: none;
   overscroll-behavior: none;
@@ -1046,6 +1047,60 @@ body,
 
 .hud-overlay[hidden] {
   display: none;
+}
+
+.hud-top-left {
+  position: absolute;
+  top: max(20px, env(safe-area-inset-top));
+  left: max(24px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.hud-fps-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: rgba(12, 14, 17, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 3px solid var(--fh-accent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  transform: skewX(var(--fh-skew));
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  color: rgba(244, 245, 247, 0.86);
+  pointer-events: none;
+}
+
+.hud-fps-chip[hidden] {
+  display: none;
+}
+
+.hud-fps-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  transform: skewX(calc(var(--fh-skew) * -1));
+  white-space: nowrap;
+}
+
+.hud-fps-val {
+  font-style: italic;
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1;
+}
+
+.hud-fps-label {
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  color: rgba(244, 245, 247, 0.54);
 }
 
 .hud-top-right {
@@ -2228,6 +2283,12 @@ body,
   -webkit-touch-callout: none;
 }
 
+.pc-cockpit-root * {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
 /* Portrait Rotate Guard (shown automatically when held vertically) */
 .pc-rotate-overlay {
   position: fixed;
@@ -3167,6 +3228,26 @@ body,
   .hud-top-right {
     top: max(10px, env(safe-area-inset-top));
     right: max(12px, env(safe-area-inset-right));
+  }
+
+  /* Move FPS chip right under Settings on mobile/short landscape so it never collides with top-left Minimap or top-center Speedometer */
+  .hud-top-left {
+    left: auto;
+    right: max(12px, env(safe-area-inset-right));
+    top: calc(max(10px, env(safe-area-inset-top)) + 40px);
+  }
+
+  .hud-fps-chip {
+    padding: 4px 9px;
+    gap: 7px;
+  }
+
+  .hud-fps-val {
+    font-size: 11px;
+  }
+
+  .hud-fps-label {
+    font-size: 8px;
   }
 
   .hud-settings-btn {
