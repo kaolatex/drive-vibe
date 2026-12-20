@@ -1049,14 +1049,21 @@ body,
   display: none;
 }
 
-.hud-top-left {
+.hud-top-right {
   position: absolute;
   top: max(20px, env(safe-area-inset-top));
-  left: max(24px, env(safe-area-inset-left));
+  right: max(24px, env(safe-area-inset-right));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.hud-top-right-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  pointer-events: none;
 }
 
 .hud-fps-chip {
@@ -1066,7 +1073,7 @@ body,
   padding: 6px 12px;
   background: rgba(12, 14, 17, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
-  border-left: 3px solid var(--fh-accent);
+  border-right: 3px solid var(--fh-accent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   transform: skewX(var(--fh-skew));
@@ -1101,16 +1108,6 @@ body,
   font-weight: 600;
   letter-spacing: 0.12em;
   color: rgba(244, 245, 247, 0.54);
-}
-
-.hud-top-right {
-  position: absolute;
-  top: max(20px, env(safe-area-inset-top));
-  right: max(24px, env(safe-area-inset-right));
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  pointer-events: auto;
 }
 
 .hud-admin-pill {
@@ -3228,13 +3225,7 @@ body,
   .hud-top-right {
     top: max(10px, env(safe-area-inset-top));
     right: max(12px, env(safe-area-inset-right));
-  }
-
-  /* Move FPS chip right under Settings on mobile/short landscape so it never collides with top-left Minimap or top-center Speedometer */
-  .hud-top-left {
-    left: auto;
-    right: max(12px, env(safe-area-inset-right));
-    top: calc(max(10px, env(safe-area-inset-top)) + 40px);
+    gap: 6px;
   }
 
   .hud-fps-chip {

@@ -516,7 +516,20 @@ export class HUD {
 
       <!-- 2. ULTRA-CLEAN IN-GAME HUD (Low Foveal Load — Telemetry + Menu Only) -->
       <div class="hud-overlay" data-ui="ingame-hud" hidden>
-        <div class="hud-top-left">
+        <div class="hud-top-right">
+          <div class="hud-top-right-row">
+            <div class="hud-admin-pill" data-ui="admin-pill" hidden>ADMIN FLY · F TO EXIT</div>
+            <button
+              type="button"
+              class="hud-settings-btn"
+              data-ui="settings-trigger"
+              aria-label="Open Settings"
+              title="Settings (Esc)"
+            >
+              ${GEAR_SVG}
+              <span class="hud-settings-label">SETTINGS</span>
+            </button>
+          </div>
           <div class="hud-fps-chip" data-ui="fps-chip" hidden aria-label="Performance metrics">
             <span class="hud-fps-item">
               <span class="hud-fps-val" data-hud="fps-val">60</span>
@@ -531,20 +544,6 @@ export class HUD {
               <span class="hud-fps-label">DRAW</span>
             </span>
           </div>
-        </div>
-
-        <div class="hud-top-right">
-          <div class="hud-admin-pill" data-ui="admin-pill" hidden>ADMIN FLY · F TO EXIT</div>
-          <button
-            type="button"
-            class="hud-settings-btn"
-            data-ui="settings-trigger"
-            aria-label="Open Settings"
-            title="Settings (Esc)"
-          >
-            ${GEAR_SVG}
-            <span class="hud-settings-label">SETTINGS</span>
-          </button>
         </div>
 
         <div class="hud-bottom-right" data-ui="telemetry-box">
