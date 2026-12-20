@@ -1167,16 +1167,17 @@ export class HUD {
     this.mapInfoNameEl.textContent = m.name;
     this.mapInfoStatusEl.textContent = m.statusLabel;
     this.mapInfoStatusEl.classList.toggle('is-live', isLive);
+    this.mapInfoStatusEl.classList.toggle('is-dev', !isLive);
     this.mapInfoDescEl.textContent = m.description;
     this.mapInfoTagsEl.innerHTML = m.highlights
       .map((tag) => `<span class="map-tag">${tag}</span>`)
       .join('');
 
     this.lobbyHomeEyebrowEl.textContent = m.region;
-    this.lobbyHomeMapKickerEl.textContent = isLive ? 'MAP · FLAGSHIP' : 'MAP · ROADMAP';
-    this.lobbyHomeMapSubEl.textContent = m.statusLabel;
+    this.lobbyHomeMapKickerEl.textContent = isLive ? 'MAP · FLAGSHIP' : 'MAP · กำลังพัฒนา';
+    this.lobbyHomeMapSubEl.textContent = isLive ? m.statusLabel : 'กำลังพัฒนา · IN DEV';
     this.settingsMapStatusDescEl.textContent = `${m.name} · ${m.region}`;
-    this.settingsMapStatusValEl.textContent = m.statusLabel;
+    this.settingsMapStatusValEl.textContent = isLive ? m.statusLabel : 'กำลังพัฒนา (IN DEV)';
 
     const labels = LOBBY_SCENE_LABELS_BY_KIND[m.kind];
     for (const [id, btn] of this.lobbySceneButtonMap) {
@@ -1204,7 +1205,7 @@ export class HUD {
         <span class="map-rail-inner">
           <span class="map-rail-top">
             <span class="map-rail-region">${m.region}</span>
-            <span class="map-rail-dot ${isLive ? 'is-live' : ''}">${m.statusLabel}</span>
+            <span class="map-rail-dot ${isLive ? 'is-live' : 'is-dev'}">${m.statusLabel}</span>
           </span>
           <span class="map-rail-name">${m.name}</span>
         </span>

@@ -22,7 +22,7 @@ export type MapAtmosphereMode = 'default' | 'alpine';
 
 const ALPINE_HDRI_PATH = '/hdri/alpine_day.hdr';
 const ALPINE_DAY_FOG_COLOR = 0xb8d4ea;
-const ALPINE_DAY_FOG_DENSITY = 0.00058;
+const ALPINE_DAY_FOG_DENSITY = 0.00055;
 
 interface GraphicsQualityProfile {
   readonly maxPixelRatio: number;
@@ -342,22 +342,18 @@ export class Scene {
     this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
     this.hemiLight.intensity = preset.hemiIntensity;
 
-    this.fog.color.setHex(
-      this.atmosphereMode === 'alpine' && preset.id === 'day'
-        ? ALPINE_DAY_FOG_COLOR
-        : preset.fogColor,
-    );
-    this.fog.density =
-      this.atmosphereMode === 'alpine' && preset.id === 'day'
-        ? ALPINE_DAY_FOG_DENSITY
-        : preset.fogDensity;
+    const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
 
-    this.renderer.toneMappingExposure = preset.exposure;
+    this.fog.color.setHex(isAlpineDay ? ALPINE_DAY_FOG_COLOR : preset.fogColor);
+    this.fog.density = isAlpineDay ? ALPINE_DAY_FOG_DENSITY : preset.fogDensity;
+
+    this.sunLight.intensity = isAlpineDay ? 1.85 : preset.sunIntensity;
+    this.renderer.toneMappingExposure = isAlpineDay ? 0.94 : preset.exposure;
 
     if (this.bloomPass) {
-      this.bloomPass.strength = preset.bloom.strength;
-      this.bloomPass.radius = preset.bloom.radius;
-      this.bloomPass.threshold = preset.bloom.threshold;
+      this.bloomPass.strength = isAlpineDay ? 0.14 : preset.bloom.strength;
+      this.bloomPass.radius = isAlpineDay ? 0.24 : preset.bloom.radius;
+      this.bloomPass.threshold = isAlpineDay ? 1.65 : preset.bloom.threshold;
     }
 
     if (this.gradePass) {
@@ -505,9 +501,9 @@ export class Scene {
     const { bloom } = this.activePreset;
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(this.viewportWidth, this.viewportHeight),
-      bloom.strength,
-      bloom.radius,
-      bloom.threshold,
+      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.14 : bloom.strength,
+      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.24 : bloom.radius,
+      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 1.65 : bloom.threshold,
     );
     this.bloomPass.enabled = GRAPHICS_PROFILES[this.graphicsQuality].bloomEnabled;
 
@@ -532,24 +528,25 @@ export class Scene {
   }
 
   private applySkyAndEnvironment(preset: LightingPreset): void {
-    // Alpine Pass Day mode prioritizes `/hdri/alpine_day.hdr` with crisp procedural blue sky fallback
+    // Alpine Pass Day mode prioritizes `/hdri/alpine_day.hdr`, falling back to our crisp
+    // bloom-safe 4K sRGB day sky texture (never the blinding HDR procedural Sky sun disc!)
     if (this.atmosphereMode === 'alpine' && preset.id === 'day') {
       if (this.alpineHdriCache) {
-        this.mountCachedSky(this.alpineHdriCache, preset);
+        this.mountCachedSky(this.alpineHdriCache, preset, 0.92, 0.88);
         return;
       }
-      this.applyProceduralSkyFallback({
-        ...preset,
-        skyShader: {
-          turbidity: 1.6,
-          rayleigh: 1.65,
-          mieCoefficient: 0.0028,
-          mieDirectionalG: 0.78,
-        },
-      });
       if (!this.alpineHdriFailed && !this.alpineHdriInFlight) {
         this.loadAlpineHdri(preset);
       }
+      const dayCached = this.skyCache.get('day');
+      if (dayCached) {
+        this.mountCachedSky(dayCached, preset, 0.95, 0.9);
+        return;
+      }
+      if (!this.skyFailed.has('day') && !this.skyInFlight.has('day')) {
+        this.loadPresetSkyTexture(preset);
+      }
+      this.applyProceduralSkyFallback(preset);
       return;
     }
 
@@ -587,7 +584,7 @@ export class Scene {
         const envTarget = this.pmremGenerator.fromEquirectangular(hdrTex);
         this.alpineHdriCache = { background: hdrTex, envTarget };
         if (this.atmosphereMode === 'alpine' && this.activePreset.id === 'day') {
-          this.mountCachedSky(this.alpineHdriCache, preset);
+          this.mountCachedSky(this.alpineHdriCache, preset, 0.92, 0.88);
         }
       })
       .catch(() => {
@@ -599,12 +596,17 @@ export class Scene {
       });
   }
 
-  private mountCachedSky(cached: CachedSky, preset: LightingPreset): void {
+  private mountCachedSky(
+    cached: CachedSky,
+    preset: LightingPreset,
+    bgIntensityOverride?: number,
+    envIntensityOverride?: number,
+  ): void {
     this.fallbackSky.visible = false;
     this.scene.background = cached.background;
     this.scene.environment = cached.envTarget.texture;
-    this.scene.backgroundIntensity = preset.skyBackgroundIntensity;
-    this.scene.environmentIntensity = preset.skyEnvironmentIntensity;
+    this.scene.backgroundIntensity = bgIntensityOverride ?? preset.skyBackgroundIntensity;
+    this.scene.environmentIntensity = envIntensityOverride ?? preset.skyEnvironmentIntensity;
   }
 
   /**
@@ -637,7 +639,13 @@ export class Scene {
 
         // Guard against race conditions if the user switched modes while downloading
         if (this.activePreset.id === preset.id) {
-          this.mountCachedSky(entry, preset);
+          const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
+          this.mountCachedSky(
+            entry,
+            preset,
+            isAlpineDay ? 0.95 : undefined,
+            isAlpineDay ? 0.9 : undefined,
+          );
         }
       },
       undefined,
@@ -656,12 +664,13 @@ export class Scene {
   private applyProceduralSkyFallback(preset: LightingPreset): void {
     const sunDir = new THREE.Vector3(...preset.sunOffset).normalize();
 
+    // Keep procedural fallback sky free of HDR bloom-blowing sun disc spikes
     const syncSkyUniforms = (skyObj: Sky): void => {
       const uniforms = skyObj.material.uniforms;
-      uniforms.turbidity.value = preset.skyShader.turbidity;
-      uniforms.rayleigh.value = preset.skyShader.rayleigh;
-      uniforms.mieCoefficient.value = preset.skyShader.mieCoefficient;
-      uniforms.mieDirectionalG.value = preset.skyShader.mieDirectionalG;
+      uniforms.turbidity.value = Math.min(preset.skyShader.turbidity, 3.2);
+      uniforms.rayleigh.value = Math.min(preset.skyShader.rayleigh, 1.8);
+      uniforms.mieCoefficient.value = Math.min(preset.skyShader.mieCoefficient, 0.002);
+      uniforms.mieDirectionalG.value = Math.min(preset.skyShader.mieDirectionalG, 0.72);
       (uniforms.sunPosition.value as THREE.Vector3).copy(sunDir);
     };
 

@@ -772,6 +772,15 @@ body,
   border-color: #ffffff;
 }
 
+.map-status-badge.is-dev {
+  background: rgba(245, 166, 35, 0.2);
+  color: #ffd166;
+  border-color: #f5a623;
+  font-family: var(--font-ui);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
 .map-card-tags {
   display: flex;
   flex-wrap: wrap;
@@ -879,6 +888,23 @@ body,
   border-color: var(--fh-accent);
   color: #ffffff;
   opacity: 1;
+}
+
+.map-rail-dot.is-dev {
+  background: rgba(245, 166, 35, 0.22);
+  border-color: #f5a623;
+  color: #ffd166;
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  opacity: 1;
+}
+
+.map-rail-card.is-active .map-rail-dot.is-dev {
+  background: #f59e0b;
+  border-color: #d97706;
+  color: #0b0d10;
 }
 
 .map-rail-name {
