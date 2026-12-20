@@ -1101,8 +1101,15 @@ body,
     box-shadow 220ms var(--fh-spring);
 }
 
+.ui-icon {
+  display: block;
+  flex-shrink: 0;
+}
+
 .fh-tab-label {
-  display: inline-block;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   transform: skewX(15deg);
 }
 

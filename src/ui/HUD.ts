@@ -1,3 +1,17 @@
+import {
+  CarFront,
+  Compass,
+  Gamepad2,
+  Globe,
+  Home,
+  type IconNode,
+  Map as MapIcon,
+  Monitor,
+  Settings,
+  Volume2,
+  Wrench,
+  X,
+} from 'lucide';
 import { LOBBY_SCENE_ORDER, type LobbySceneId } from '../core/Camera';
 import type { TouchControlKey } from '../core/Input';
 import { LIGHTING_PRESET_ORDER, type LightingPresetId } from '../core/LightingPresets';
@@ -78,8 +92,29 @@ const LOBBY_SCENE_LABELS: Record<LobbySceneId, string> = {
   beachfront: '04 BEACHFRONT',
 };
 
-const GEAR_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`;
-const CLOSE_SVG = `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true"><path d="M5 5l18 18M23 5L5 23"/></svg>`;
+function renderLucideIcon(node: IconNode, size = 15, strokeWidth = 1.9): string {
+  const inner = node
+    .map(([tag, attrs]) => {
+      const attrStr = Object.entries(attrs)
+        .map(([k, v]) => `${k}="${String(v)}"`)
+        .join(' ');
+      return `<${tag} ${attrStr}/>`;
+    })
+    .join('');
+  return `<svg class="ui-icon" viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+
+const HOME_SVG = renderLucideIcon(Home, 15);
+const CAR_SVG = renderLucideIcon(CarFront, 15);
+const MAP_SVG = renderLucideIcon(MapIcon, 15);
+const GLOBE_SVG = renderLucideIcon(Globe, 15);
+const GEAR_SVG = renderLucideIcon(Settings, 15);
+const MONITOR_SVG = renderLucideIcon(Monitor, 16);
+const VOLUME_SVG = renderLucideIcon(Volume2, 16);
+const GAMEPAD_SVG = renderLucideIcon(Gamepad2, 16);
+const COMPASS_SVG = renderLucideIcon(Compass, 16);
+const WRENCH_SVG = renderLucideIcon(Wrench, 14);
+const CLOSE_SVG = renderLucideIcon(X, 26, 2.2);
 
 /**
  * Drive Vibe v0.2 Unified Lobby & Monochrome Telemetry Controller:
@@ -218,9 +253,18 @@ export class HUD {
           </div>
 
           <nav class="lobby-nav" aria-label="Lobby navigation">
-            <button type="button" class="lobby-nav-btn is-active" data-lobby-tab="home"><span>HOME</span></button>
-            <button type="button" class="lobby-nav-btn" data-lobby-tab="garage"><span>GARAGE</span></button>
-            <button type="button" class="lobby-nav-btn" data-lobby-tab="maps"><span>MAPS</span></button>
+            <button type="button" class="lobby-nav-btn is-active" data-lobby-tab="home">
+              ${HOME_SVG}
+              <span>HOME</span>
+            </button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="garage">
+              ${CAR_SVG}
+              <span>GARAGE</span>
+            </button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="maps">
+              ${MAP_SVG}
+              <span>MAPS</span>
+            </button>
             <button
               type="button"
               class="lobby-nav-btn is-disabled"
@@ -228,6 +272,7 @@ export class HUD {
               aria-disabled="true"
               title="Online multiplayer coming soon"
             >
+              ${GLOBE_SVG}
               <span>ONLINE</span>
               <span class="lobby-soon-chip">เร็วๆ นี้</span>
             </button>
@@ -289,7 +334,8 @@ export class HUD {
 
             <div class="panel-subtabs" role="tablist">
               <button type="button" class="panel-subtab is-active" role="tab" aria-selected="true">
-                VEHICLES
+                ${CAR_SVG}
+                <span>VEHICLES</span>
               </button>
               <button
                 type="button"
@@ -298,6 +344,7 @@ export class HUD {
                 aria-disabled="true"
                 title="Tuning & Customization coming soon"
               >
+                ${WRENCH_SVG}
                 <span>TUNING</span>
                 <span class="lobby-soon-chip">เร็วๆ นี้</span>
               </button>
@@ -444,7 +491,7 @@ export class HUD {
                 aria-selected="true"
                 style="--i:0"
               >
-                <span class="fh-tab-label">DISPLAY</span>
+                <span class="fh-tab-label">${MONITOR_SVG}<span>DISPLAY</span></span>
               </button>
               <button
                 type="button"
@@ -454,7 +501,7 @@ export class HUD {
                 aria-selected="false"
                 style="--i:1"
               >
-                <span class="fh-tab-label">AUDIO</span>
+                <span class="fh-tab-label">${VOLUME_SVG}<span>AUDIO</span></span>
               </button>
               <button
                 type="button"
@@ -464,7 +511,7 @@ export class HUD {
                 aria-selected="false"
                 style="--i:2"
               >
-                <span class="fh-tab-label">CONTROLS</span>
+                <span class="fh-tab-label">${GAMEPAD_SVG}<span>CONTROLS</span></span>
               </button>
               <button
                 type="button"
@@ -474,7 +521,7 @@ export class HUD {
                 aria-selected="false"
                 style="--i:3"
               >
-                <span class="fh-tab-label">SESSION</span>
+                <span class="fh-tab-label">${COMPASS_SVG}<span>SESSION</span></span>
               </button>
             </nav>
 
