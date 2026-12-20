@@ -129,6 +129,7 @@ export class HUD {
   private readonly root: HTMLDivElement;
   private readonly callbacks: HudCallbacks;
   private readonly vehicleMap = new Map<string, HudVehicleOption>();
+  private readonly mapConfigMap = new Map<string, MapConfig>();
 
   // Unified Lobby elements
   private readonly lobbyLayerEl: HTMLElement;
@@ -156,6 +157,11 @@ export class HUD {
   private readonly garageBarSpeedEl: HTMLElement;
   private readonly garageBarHandlingEl: HTMLElement;
   private readonly mapsListEl: HTMLElement;
+  private readonly mapInfoRegionEl: HTMLElement;
+  private readonly mapInfoNameEl: HTMLElement;
+  private readonly mapInfoStatusEl: HTMLElement;
+  private readonly mapInfoDescEl: HTMLElement;
+  private readonly mapInfoTagsEl: HTMLElement;
   private readonly lobbySceneBarEl: HTMLElement;
 
   private readonly garageVehicleButtonMap = new Map<string, HTMLButtonElement>();
@@ -236,6 +242,9 @@ export class HUD {
     this.callbacks = callbacks;
     for (const v of vehicles) {
       this.vehicleMap.set(v.id, v);
+    }
+    for (const m of maps) {
+      this.mapConfigMap.set(m.id, m);
     }
 
     this.root = document.createElement('div');
@@ -397,21 +406,30 @@ export class HUD {
           </div>
         </div>
 
-        <!-- TAB 3: MAP SELECTION (ROADMAP / IN DEVELOPMENT) -->
+        <!-- TAB 3: MAP SELECTION (TRANSPARENT SPLIT LAYOUT — Aerial 3D View Unobstructed, Scales to 50+ Maps) -->
         <div class="lobby-view lobby-view-maps" data-lobby-view="maps" hidden>
-          <aside class="lobby-side-panel maps-panel" aria-label="Map Selection">
-            <div class="panel-header">
-              <span class="panel-eyebrow">ROADMAP · IN DEVELOPMENT</span>
-              <h2 class="panel-title">SELECT MAP</h2>
+          <!-- Top-Left Floating Translucent Selected Map Info -->
+          <aside class="maps-float-info" aria-label="Selected map details">
+            <div class="maps-info-top">
+              <span class="maps-info-eyebrow">ROADMAP · IN DEVELOPMENT</span>
+              <span class="map-status-badge" data-ui="map-info-status">—</span>
             </div>
+            <div class="maps-hero-info">
+              <span class="maps-info-region" data-ui="map-info-region">—</span>
+              <h2 class="maps-info-name" data-ui="map-info-name">—</h2>
+            </div>
+            <p class="maps-info-desc" data-ui="map-info-desc">—</p>
+            <div class="map-card-tags" data-ui="map-info-tags"></div>
+          </aside>
 
-            <div class="maps-list" data-ui="maps-list" role="group" aria-label="Available and roadmap maps"></div>
-
-            <button type="button" class="lobby-btn lobby-btn-primary" data-ui="lobby-maps-drive">
+          <!-- Bottom Docked Scalable Horizontal Map Rail + Single Primary CTA -->
+          <div class="maps-bottom-dock">
+            <div class="maps-rail" data-ui="maps-list" role="group" aria-label="Available and roadmap maps"></div>
+            <button type="button" class="lobby-btn lobby-btn-primary maps-drive-btn" data-ui="lobby-maps-drive">
               <span>START DRIVING</span>
               <span aria-hidden="true">→</span>
             </button>
-          </aside>
+          </div>
         </div>
 
         <!-- Bottom Multi-Scene Camera Switcher Bar -->
@@ -717,6 +735,11 @@ export class HUD {
     this.garageBarSpeedEl = this.query('[data-ui="garage-bar-speed"]');
     this.garageBarHandlingEl = this.query('[data-ui="garage-bar-handling"]');
     this.mapsListEl = this.query('[data-ui="maps-list"]');
+    this.mapInfoRegionEl = this.query('[data-ui="map-info-region"]');
+    this.mapInfoNameEl = this.query('[data-ui="map-info-name"]');
+    this.mapInfoStatusEl = this.query('[data-ui="map-info-status"]');
+    this.mapInfoDescEl = this.query('[data-ui="map-info-desc"]');
+    this.mapInfoTagsEl = this.query('[data-ui="map-info-tags"]');
     this.lobbySceneBarEl = this.query('[data-ui="lobby-scene-bar"]');
 
     // Bind In-Game & Settings DOM references
@@ -894,6 +917,7 @@ export class HUD {
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this.updateMapInfoOverlay(data.selectedMapId);
     }
     if (data.selectedMapName !== this.lastSelectedMapName) {
       this.lastSelectedMapName = data.selectedMapName;
@@ -1114,33 +1138,41 @@ export class HUD {
     this.garageVehicleListEl.addEventListener('click', this.handleVehicleClick);
   }
 
+  private updateMapInfoOverlay(mapId: string): void {
+    const m = this.mapConfigMap.get(mapId);
+    if (!m) return;
+    this.mapInfoRegionEl.textContent = m.region;
+    this.mapInfoNameEl.textContent = m.name;
+    this.mapInfoStatusEl.textContent = m.statusLabel;
+    this.mapInfoStatusEl.classList.toggle('is-live', m.playable);
+    this.mapInfoDescEl.textContent = m.description;
+    this.mapInfoTagsEl.innerHTML = m.highlights
+      .map((tag) => `<span class="map-tag">${tag}</span>`)
+      .join('');
+  }
+
   private populateMapCards(maps: readonly MapConfig[]): void {
     this.mapsListEl.textContent = '';
     this.mapCardButtonMap.clear();
 
     for (const m of maps) {
+      // Compact slanted horizontal Map card (scales cleanly from 3 to 50+ maps)
       const card = document.createElement('button');
       card.type = 'button';
-      card.className = m.playable ? 'map-card' : 'map-card is-disabled';
+      card.className = m.playable ? 'map-rail-card' : 'map-rail-card is-disabled';
       card.dataset.mapId = m.id;
       card.disabled = !m.playable;
       card.setAttribute('aria-disabled', String(!m.playable));
       card.setAttribute('aria-pressed', 'false');
 
-      const tagsHtml = m.highlights
-        .map((tag) => `<span class="map-tag">${tag}</span>`)
-        .join('');
-
       card.innerHTML = `
-        <div class="map-card-top">
-          <div class="map-card-titles">
-            <span class="map-card-region">${m.region}</span>
-            <span class="map-card-name">${m.name}</span>
-          </div>
-          <span class="map-status-badge ${m.playable ? 'is-live' : ''}">${m.statusLabel}</span>
-        </div>
-        <p class="map-card-desc">${m.description}</p>
-        <div class="map-card-tags">${tagsHtml}</div>
+        <span class="map-rail-inner">
+          <span class="map-rail-top">
+            <span class="map-rail-region">${m.region}</span>
+            <span class="map-rail-dot ${m.playable ? 'is-live' : ''}">${m.playable ? 'LIVE' : 'SOON'}</span>
+          </span>
+          <span class="map-rail-name">${m.name}</span>
+        </span>
       `;
 
       this.mapsListEl.appendChild(card);
