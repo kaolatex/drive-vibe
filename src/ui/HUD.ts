@@ -30,6 +30,7 @@ import {
   PEER_ID_PREFIX,
   type PhoneConnectionStatus,
 } from '../systems/PhoneController';
+import { TouchPadController } from './TouchPadController';
 
 export type ScreenMode = 'title' | 'playing';
 export type LobbyTab = 'home' | 'garage' | 'maps';
@@ -90,6 +91,7 @@ export interface HudTelemetry {
   lightingPreset: LightingPresetId;
   autoTimeCycle: boolean;
   mobileGuiEnabled: boolean;
+  minimapExpanded: boolean;
   phoneHostStatus: PhoneConnectionStatus;
   phoneRoomCode: string;
   graphicsQuality: GraphicsQuality;
@@ -251,13 +253,9 @@ export class HUD {
   private readonly changelogListEl: HTMLElement;
   private readonly changelogTabButtonMap = new Map<string, HTMLButtonElement>();
 
-  // Multi-touch Mobile GUI elements & active pointer tracking
+  // Multi-touch Mobile GUI elements & shared DRY pointer controller
   private readonly touchLayerEl: HTMLElement;
-  private readonly touchButtonElements: HTMLButtonElement[] = [];
-  private readonly activePointers = new Map<
-    number,
-    { control: TouchControlKey; btn: HTMLButtonElement }
-  >();
+  private readonly touchController: TouchPadController<TouchControlKey>;
 
   // State caches to minimize per-frame DOM writes
   private activeLobbyTab: LobbyTab = 'home';
@@ -285,6 +283,7 @@ export class HUD {
   private lastLightingPreset: LightingPresetId | null = null;
   private lastAutoTimeCycle: boolean | null = null;
   private lastMobileGui: boolean | null = null;
+  private lastMinimapExpanded = false;
   private lastPhoneHostStatus: PhoneConnectionStatus | null = null;
   private lastPhoneRoomCode = '';
   private lastGraphicsQuality: GraphicsQuality | null = null;
@@ -542,16 +541,27 @@ export class HUD {
         </div>
       </div>
 
-      <!-- 3. MULTI-TOUCH MOBILE GUI OVERLAY -->
+      <!-- 3. MULTI-TOUCH MOBILE GUI OVERLAY (CarX / GRID Ergonomics · Sliding Steer + Split Pedals) -->
       <div class="mobile-controls" data-ui="mobile-controls" hidden aria-label="Touch driving controls">
-        <div class="mobile-cluster mobile-cluster-left">
+        <div class="mobile-cluster mobile-cluster-left" data-ui="mobile-steer-cluster">
           <button type="button" class="touch-pad touch-steer" data-touch="left" aria-label="Steer left">◄</button>
           <button type="button" class="touch-pad touch-steer" data-touch="right" aria-label="Steer right">►</button>
         </div>
         <div class="mobile-cluster mobile-cluster-right">
-          <button type="button" class="touch-pad touch-hb" data-touch="handbrake" aria-label="Handbrake">HB</button>
-          <button type="button" class="touch-pad touch-brake" data-touch="brake" aria-label="Brake or Reverse">BRK</button>
-          <button type="button" class="touch-pad touch-gas" data-touch="throttle" aria-label="Accelerate">GAS</button>
+          <button type="button" class="touch-pad touch-hb" data-touch="handbrake" aria-label="Handbrake">
+            <span class="touch-pad-main">HB</span>
+            <span class="touch-pad-sub">DRIFT</span>
+          </button>
+          <div class="mobile-pedal-pair">
+            <button type="button" class="touch-pad touch-brake" data-touch="brake" aria-label="Brake or Reverse">
+              <span class="touch-pad-main">BRK</span>
+              <span class="touch-pad-sub">REV</span>
+            </button>
+            <button type="button" class="touch-pad touch-gas" data-touch="throttle" aria-label="Accelerate">
+              <span class="touch-pad-main">GAS</span>
+              <span class="touch-pad-sub">DRIVE</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -939,6 +949,11 @@ export class HUD {
     this.changelogDateEl = this.query('[data-ui="changelog-date"]');
     this.changelogListEl = this.query('[data-ui="changelog-list"]');
     this.touchLayerEl = this.query('[data-ui="mobile-controls"]');
+    this.touchController = new TouchPadController<TouchControlKey>({
+      onChange: (control, active) => {
+        this.callbacks.onTouchControl?.(control, active);
+      },
+    });
 
     this.populateVehicleButtons(vehicles);
     this.populateMapCards(maps);
@@ -1056,6 +1071,7 @@ export class HUD {
       this.changelogBackdropEl.classList.remove('is-open');
       markChangelogSeen(getLatestChangelogRelease().version);
     }
+    this.syncTouchOverlayVisibility();
   }
 
   public setSettingsOpen(open: boolean): void {
@@ -1208,8 +1224,9 @@ export class HUD {
       this.syncTouchOverlayVisibility();
     }
 
-    if (data.mobileGuiEnabled !== this.lastMobileGui) {
+    if (data.mobileGuiEnabled !== this.lastMobileGui || data.minimapExpanded !== this.lastMinimapExpanded) {
       this.lastMobileGui = data.mobileGuiEnabled;
+      this.lastMinimapExpanded = data.minimapExpanded;
       this.mobileGuiBtn.textContent = data.mobileGuiEnabled ? 'MOBILE GUI: ON' : 'MOBILE GUI: OFF';
       this.mobileGuiBtn.classList.toggle('is-active', data.mobileGuiEnabled);
       this.mobileGuiBtn.setAttribute('aria-pressed', String(data.mobileGuiEnabled));
@@ -1223,6 +1240,7 @@ export class HUD {
       const roomChanged = data.phoneRoomCode !== this.lastPhoneRoomCode;
       this.lastPhoneHostStatus = data.phoneHostStatus;
       this.lastPhoneRoomCode = data.phoneRoomCode;
+      this.syncTouchOverlayVisibility();
 
       const isHostActive = data.phoneHostStatus !== 'DISCONNECTED';
       this.phoneHostBtn.textContent = isHostActive ? 'PHONE HOST: ON' : 'PHONE HOST: OFF';
@@ -1331,13 +1349,7 @@ export class HUD {
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
-    for (const btn of this.touchButtonElements) {
-      btn.removeEventListener('pointerdown', this.handleTouchPointerDown);
-      btn.removeEventListener('pointerup', this.handleTouchPointerUp);
-      btn.removeEventListener('pointercancel', this.handleTouchPointerUp);
-      btn.removeEventListener('lostpointercapture', this.handleTouchPointerUp);
-      btn.removeEventListener('contextmenu', this.preventContextMenu);
-    }
+    this.touchController.dispose();
 
     this.garageVehicleButtonMap.clear();
     this.mapCardButtonMap.clear();
@@ -1345,7 +1357,6 @@ export class HUD {
     this.lightingButtonMap.clear();
     this.graphicsButtonMap.clear();
     this.changelogTabButtonMap.clear();
-    this.touchButtonElements.length = 0;
     this.root.remove();
   }
 
@@ -1547,15 +1558,20 @@ export class HUD {
   }
 
   private bindTouchButtons(): void {
-    const buttons = this.touchLayerEl.querySelectorAll<HTMLButtonElement>('[data-touch]');
-    for (const btn of buttons) {
-      btn.addEventListener('pointerdown', this.handleTouchPointerDown);
-      btn.addEventListener('pointerup', this.handleTouchPointerUp);
-      btn.addEventListener('pointercancel', this.handleTouchPointerUp);
-      btn.addEventListener('lostpointercapture', this.handleTouchPointerUp);
-      btn.addEventListener('contextmenu', this.preventContextMenu);
-      this.touchButtonElements.push(btn);
+    const steerCluster = this.touchLayerEl.querySelector<HTMLElement>('[data-ui="mobile-steer-cluster"]');
+    const steerButtons = Array.from(
+      this.touchLayerEl.querySelectorAll<HTMLButtonElement>('[data-touch="left"], [data-touch="right"]'),
+    );
+    if (steerCluster && steerButtons.length > 0) {
+      this.touchController.bindSlidingSteerGroup(steerCluster, steerButtons, 'touch');
     }
+
+    const pedalButtons = Array.from(
+      this.touchLayerEl.querySelectorAll<HTMLButtonElement>(
+        '[data-touch="throttle"], [data-touch="brake"], [data-touch="handbrake"]',
+      ),
+    );
+    this.touchController.bindButtons(pedalButtons, 'touch');
   }
 
   private syncTouchOverlayVisibility(): void {
@@ -1563,7 +1579,10 @@ export class HUD {
       this.lastScreenMode === 'playing' &&
       Boolean(this.lastMobileGui) &&
       !this.settingsOpen &&
-      !this.lastAdminMode;
+      !this.changelogOpen &&
+      !this.lastAdminMode &&
+      !this.lastMinimapExpanded &&
+      this.lastPhoneHostStatus !== 'CONNECTED';
     this.touchLayerEl.hidden = !showTouch;
     this.telemetryBoxEl.classList.toggle('is-mobile-lifted', showTouch);
     if (!showTouch) {
@@ -1572,57 +1591,8 @@ export class HUD {
   }
 
   private releaseAllTouchPointers(): void {
-    if (this.activePointers.size === 0) return;
-    const controlsToRelease = new Set<TouchControlKey>();
-    for (const entry of this.activePointers.values()) {
-      entry.btn.classList.remove('is-pressed');
-      controlsToRelease.add(entry.control);
-    }
-    this.activePointers.clear();
-    for (const control of controlsToRelease) {
-      this.callbacks.onTouchControl?.(control, false);
-    }
+    this.touchController.releaseAll();
   }
-
-  private isControlStillHeld(control: TouchControlKey): boolean {
-    for (const entry of this.activePointers.values()) {
-      if (entry.control === control) return true;
-    }
-    return false;
-  }
-
-  private readonly handleTouchPointerDown = (event: PointerEvent): void => {
-    const btn = event.currentTarget;
-    if (!(btn instanceof HTMLButtonElement)) return;
-    const control = btn.dataset.touch as TouchControlKey | undefined;
-    if (!control) return;
-
-    event.preventDefault();
-    try {
-      btn.setPointerCapture(event.pointerId);
-    } catch {
-      // Ignore synthetic pointer events
-    }
-
-    this.activePointers.set(event.pointerId, { control, btn });
-    btn.classList.add('is-pressed');
-    this.callbacks.onTouchControl?.(control, true);
-  };
-
-  private readonly handleTouchPointerUp = (event: PointerEvent): void => {
-    const entry = this.activePointers.get(event.pointerId);
-    if (!entry) return;
-
-    this.activePointers.delete(event.pointerId);
-    if (!this.isControlStillHeld(entry.control)) {
-      entry.btn.classList.remove('is-pressed');
-      this.callbacks.onTouchControl?.(entry.control, false);
-    }
-  };
-
-  private readonly preventContextMenu = (event: Event): void => {
-    event.preventDefault();
-  };
 
   private readonly handleLobbyTabClick = (event: MouseEvent): void => {
     const btn = event.currentTarget;

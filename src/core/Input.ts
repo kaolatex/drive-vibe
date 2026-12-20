@@ -89,6 +89,7 @@ export class Input {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('blur', this.handleBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   /** Register a listener invoked when the user presses C to cycle camera views. */
@@ -256,6 +257,7 @@ export class Input {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('blur', this.handleBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.pressedCodes.clear();
     this.cameraToggleListeners.clear();
     this.adminToggleListeners.clear();
@@ -315,5 +317,13 @@ export class Input {
   private readonly handleBlur = (): void => {
     this.pressedCodes.clear();
     this.clearTouchControls();
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.pressedCodes.clear();
+      this.clearTouchControls();
+      this.clearExternalInput();
+    }
   };
 }

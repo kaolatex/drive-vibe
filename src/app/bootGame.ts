@@ -29,9 +29,9 @@ const BANGSAEN_SHOWCASE_HEADING = Math.atan2(15.4, -10.6);
 
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
-  const coarsePointer =
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-  return coarsePointer || navigator.maxTouchPoints > 0;
+  return (
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
+  );
 }
 
 export function bootGame(): void {
@@ -64,6 +64,7 @@ export function bootGame(): void {
       if (status !== 'CONNECTED') {
         input.clearExternalInput();
       }
+      minimap.setMobileLayout(mobileGuiEnabled && status !== 'CONNECTED');
     },
     onInput: (packet) => {
       input.setExternalInput(packet);
@@ -311,7 +312,7 @@ export function bootGame(): void {
       if (!enabled) {
         input.clearTouchControls();
       }
-      minimap.setMobileLayout(enabled);
+      minimap.setMobileLayout(enabled && phoneHostStatus !== 'CONNECTED');
     },
     onTogglePhoneHost: (enabled) => {
       if (enabled) {
@@ -396,6 +397,7 @@ export function bootGame(): void {
     lightingPreset: scene.getLightingPreset().id,
     autoTimeCycle: scene.isAutoTimeCycle(),
     mobileGuiEnabled,
+    minimapExpanded: minimap.isExpanded(),
     phoneHostStatus,
     phoneRoomCode,
     graphicsQuality,
@@ -486,6 +488,7 @@ export function bootGame(): void {
       hudTelemetry.lightingPreset = scene.getLightingPreset().id;
       hudTelemetry.autoTimeCycle = scene.isAutoTimeCycle();
       hudTelemetry.mobileGuiEnabled = mobileGuiEnabled;
+      hudTelemetry.minimapExpanded = minimap.isExpanded();
       hudTelemetry.phoneHostStatus = phoneHostStatus;
       hudTelemetry.phoneRoomCode = phoneRoomCode;
       hudTelemetry.graphicsQuality = graphicsQuality;

@@ -15,9 +15,10 @@ import {
   type PhoneControlPacket,
   type PhoneTelemetryPacket,
 } from '../systems/PhoneController';
+import { TouchPadController } from './TouchPadController';
 
 type SteeringMode = 'touch' | 'gyro';
-type PedalKey = 'throttle' | 'brake' | 'handbrake';
+type CockpitButtonKey = 'left' | 'right' | 'throttle' | 'brake' | 'handbrake';
 
 const GYRO_DEADZONE_DEG = 3.5;
 const GYRO_MAX_TILT_DEG = 42.0;
@@ -277,6 +278,7 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   const sliderTrackEl = q<HTMLElement>('[data-pc="steer-slider"]');
   const sliderFillEl = q<HTMLElement>('[data-pc="slider-fill"]');
   const sliderThumbEl = q<HTMLElement>('[data-pc="slider-thumb"]');
+  const steerButtonsWrapEl = q<HTMLElement>('.pc-steer-buttons');
   const steerLeftBtn = q<HTMLButtonElement>('[data-pc-steer="left"]');
   const steerRightBtn = q<HTMLButtonElement>('[data-pc-steer="right"]');
 
@@ -300,16 +302,11 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   let steeringMode: SteeringMode = 'touch';
   let touchSliderSteer = 0;
   let touchSteerPointerId: number | null = null;
-  let btnLeftHeld = false;
-  let btnRightHeld = false;
   let gyroActive = false;
   let gyroRawDeg = 0;
   let gyroCenterDeg = 0;
   let gyroSteer = 0;
   let hasReceivedGyroEvent = false;
-
-  const activePedalPointers = new Map<number, { pedal: PedalKey; btn: HTMLButtonElement }>();
-  const activeSteerBtnPointers = new Map<number, { dir: 'left' | 'right'; btn: HTMLButtonElement }>();
 
   const currentControl: PhoneControlPacket = { ...ZERO_PHONE_CONTROL };
 
@@ -362,27 +359,30 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     onTelemetry: renderTelemetry,
   });
 
+  // Shared DRY Multi-Touch & Sliding-Steer Pointer Controller
+  const padController = new TouchPadController<CockpitButtonKey>({
+    onChange: () => {
+      syncControlVisualsAndSend(true);
+    },
+  });
+  padController.bindSlidingSteerGroup(steerButtonsWrapEl, [steerLeftBtn, steerRightBtn], 'pcSteer');
+  padController.bindButtons(pedalButtons, 'pcPedal');
+
   const computeSteerValue = (): number => {
     if (steeringMode === 'gyro' && gyroActive) {
       return gyroSteer;
     }
-    const btnSteer = (btnRightHeld ? 1 : 0) - (btnLeftHeld ? 1 : 0);
+    const btnSteer =
+      (padController.isActive('right') ? 1 : 0) - (padController.isActive('left') ? 1 : 0);
     if (btnSteer !== 0) return btnSteer;
     return touchSliderSteer;
   };
 
-  const isPedalActive = (pedal: PedalKey): boolean => {
-    for (const entry of activePedalPointers.values()) {
-      if (entry.pedal === pedal) return true;
-    }
-    return false;
-  };
-
   const syncControlVisualsAndSend = (forceSend = false): void => {
     const steer = Math.max(-1, Math.min(1, computeSteerValue()));
-    const throttle = isPedalActive('throttle') ? 1 : 0;
-    const brake = isPedalActive('brake') ? 1 : 0;
-    const handbrake = isPedalActive('handbrake');
+    const throttle = padController.isActive('throttle') ? 1 : 0;
+    const brake = padController.isActive('brake') ? 1 : 0;
+    const handbrake = padController.isActive('handbrake');
 
     currentControl.steer = Math.round(steer * 1000) / 1000;
     currentControl.throttle = throttle;
@@ -468,8 +468,7 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
 
     if (isGyro) {
       touchSliderSteer = 0;
-      btnLeftHeld = false;
-      btnRightHeld = false;
+      padController.releaseAll();
 
       if (isInsecureHttpContext()) {
         showNotice(
@@ -559,81 +558,11 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     syncControlVisualsAndSend(true);
   };
 
-  // --- Multi-Touch Steer Buttons (Left / Right) ---
-  const handleSteerBtnDown = (e: PointerEvent): void => {
-    const btn = e.currentTarget as HTMLButtonElement;
-    const dir = btn.dataset.pcSteer as 'left' | 'right' | undefined;
-    if (!dir) return;
-    e.preventDefault();
-    try {
-      btn.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore
-    }
-    activeSteerBtnPointers.set(e.pointerId, { dir, btn });
-    btn.classList.add('is-pressed');
-    if (dir === 'left') btnLeftHeld = true;
-    else btnRightHeld = true;
-    syncControlVisualsAndSend(true);
-  };
-
-  const handleSteerBtnUp = (e: PointerEvent): void => {
-    const entry = activeSteerBtnPointers.get(e.pointerId);
-    if (!entry) return;
-    activeSteerBtnPointers.delete(e.pointerId);
-
-    let stillHeld = false;
-    for (const item of activeSteerBtnPointers.values()) {
-      if (item.dir === entry.dir) stillHeld = true;
-    }
-    if (!stillHeld) {
-      entry.btn.classList.remove('is-pressed');
-      if (entry.dir === 'left') btnLeftHeld = false;
-      else btnRightHeld = false;
-    }
-    syncControlVisualsAndSend(true);
-  };
-
-  // --- Multi-Touch Pedals (GAS / BRK / HB) ---
-  const handlePedalDown = (e: PointerEvent): void => {
-    const btn = e.currentTarget as HTMLButtonElement;
-    const pedal = btn.dataset.pcPedal as PedalKey | undefined;
-    if (!pedal) return;
-    e.preventDefault();
-    try {
-      btn.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore
-    }
-    activePedalPointers.set(e.pointerId, { pedal, btn });
-    btn.classList.add('is-pressed');
-    syncControlVisualsAndSend(true);
-  };
-
-  const handlePedalUp = (e: PointerEvent): void => {
-    const entry = activePedalPointers.get(e.pointerId);
-    if (!entry) return;
-    activePedalPointers.delete(e.pointerId);
-    if (!isPedalActive(entry.pedal)) {
-      entry.btn.classList.remove('is-pressed');
-    }
-    syncControlVisualsAndSend(true);
-  };
-
   const releaseAllControls = (): void => {
     touchSteerPointerId = null;
     touchSliderSteer = 0;
-    btnLeftHeld = false;
-    btnRightHeld = false;
     sliderTrackEl.classList.remove('is-dragging');
-    for (const entry of activeSteerBtnPointers.values()) {
-      entry.btn.classList.remove('is-pressed');
-    }
-    activeSteerBtnPointers.clear();
-    for (const entry of activePedalPointers.values()) {
-      entry.btn.classList.remove('is-pressed');
-    }
-    activePedalPointers.clear();
+    padController.releaseAll();
     syncControlVisualsAndSend(true);
   };
 
@@ -683,22 +612,6 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   sliderTrackEl.addEventListener('lostpointercapture', handleSliderUp);
   sliderTrackEl.addEventListener('contextmenu', preventContext);
 
-  for (const btn of [steerLeftBtn, steerRightBtn]) {
-    btn.addEventListener('pointerdown', handleSteerBtnDown);
-    btn.addEventListener('pointerup', handleSteerBtnUp);
-    btn.addEventListener('pointercancel', handleSteerBtnUp);
-    btn.addEventListener('lostpointercapture', handleSteerBtnUp);
-    btn.addEventListener('contextmenu', preventContext);
-  }
-
-  for (const btn of pedalButtons) {
-    btn.addEventListener('pointerdown', handlePedalDown);
-    btn.addEventListener('pointerup', handlePedalUp);
-    btn.addEventListener('pointercancel', handlePedalUp);
-    btn.addEventListener('lostpointercapture', handlePedalUp);
-    btn.addEventListener('contextmenu', preventContext);
-  }
-
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('blur', releaseAllControls);
 
@@ -716,6 +629,7 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     window.clearInterval(sendIntervalId);
     stopGyroListener();
     releaseAllControls();
+    padController.dispose();
     client.dispose();
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('blur', releaseAllControls);

@@ -1721,7 +1721,7 @@ body,
 }
 
 /* ============================================================
-   4. MULTI-TOUCH MOBILE GUI OVERLAY
+   4. MULTI-TOUCH MOBILE GUI OVERLAY (CarX / GRID / HIG Ergonomics)
    ============================================================ */
 .mobile-controls {
   position: fixed;
@@ -1737,71 +1737,104 @@ body,
 
 .mobile-cluster {
   position: absolute;
-  bottom: max(20px, env(safe-area-inset-bottom));
+  bottom: max(16px, calc(env(safe-area-inset-bottom) + 8px));
   display: flex;
   align-items: flex-end;
-  gap: 12px;
   pointer-events: auto;
   touch-action: none;
 }
 
 .mobile-cluster-left {
-  left: max(20px, env(safe-area-inset-left));
+  left: max(16px, calc(env(safe-area-inset-left) + 8px));
+  gap: clamp(10px, 1.8vw, 16px);
 }
 
 .mobile-cluster-right {
-  right: max(20px, env(safe-area-inset-right));
+  right: max(16px, calc(env(safe-area-inset-right) + 8px));
+  gap: clamp(14px, 2.2vw, 22px);
+}
+
+.mobile-pedal-pair {
+  display: flex;
+  align-items: flex-end;
+  gap: clamp(10px, 1.5vw, 14px);
 }
 
 .touch-pad {
   appearance: none;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  font-family: inherit;
+  gap: 2px;
+  font-family: var(--font-display);
+  font-style: italic;
   font-weight: 700;
   letter-spacing: 0.14em;
-  color: rgba(255, 255, 255, 0.88);
-  background: rgba(12, 14, 17, 0.56);
-  border: 1px solid rgba(255, 255, 255, 0.34);
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(12, 14, 17, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  opacity: 0.64;
   backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   cursor: pointer;
-  transition: background-color 70ms ease, color 70ms ease, border-color 70ms ease, transform 70ms ease;
+  transition:
+    opacity 70ms ease,
+    background-color 70ms ease,
+    color 70ms ease,
+    border-color 70ms ease,
+    box-shadow 70ms ease,
+    transform 70ms ease;
+}
+
+.touch-pad-main {
+  font-size: clamp(13px, 2.1vw, 16px);
+  line-height: 1;
+}
+
+.touch-pad-sub {
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  opacity: 0.6;
 }
 
 .touch-pad.is-pressed {
-  background: rgba(255, 255, 255, 0.92);
+  opacity: 0.98;
+  background: #ffffff;
   color: #0b0d10;
   border-color: #ffffff;
-  transform: scale(0.96);
+  box-shadow: 4px 3px 0 var(--fh-accent), 0 0 18px var(--fh-accent-glow);
+  transform: scale(0.95);
 }
 
+/* Minimum >= 48px targets scaled proportionally via vw/vh for two-thumb landscape reach */
 .touch-steer {
-  width: 76px;
-  height: 76px;
-  font-size: 24px;
+  width: clamp(66px, 11vw, 94px);
+  height: clamp(66px, 18vh, 88px);
+  font-size: clamp(22px, 3.2vw, 28px);
+  font-style: normal;
 }
 
 .touch-hb {
-  width: 60px;
-  height: 68px;
-  font-size: 11px;
+  width: clamp(52px, 8.2vw, 68px);
+  height: clamp(56px, 15.5vh, 74px);
+  margin-bottom: clamp(10px, 3.2vh, 22px);
 }
 
 .touch-brake {
-  width: 68px;
-  height: 84px;
-  font-size: 12px;
+  width: clamp(58px, 9.4vw, 78px);
+  height: clamp(82px, 24vh, 114px);
 }
 
 .touch-gas {
-  width: 74px;
-  height: 124px;
-  font-size: 13px;
+  width: clamp(62px, 10vw, 84px);
+  height: clamp(114px, 33vh, 156px);
+  border-bottom: 3px solid var(--fh-accent);
 }
 
 /* ============================================================
@@ -3084,5 +3117,276 @@ body,
   }
   .changelog-ack-btn {
     width: 100%;
+  }
+}
+
+/* ============================================================
+   9. RESPONSIVE LANDSCAPE MOBILE & SHORT VIEWPORT LAYOUT
+   ============================================================ */
+@media (max-width: 960px), (max-height: 520px) {
+  /* Move Speedometer/Gear/RPM cleanly to Top-Center sky band when Mobile Touch GUI is active
+     so it NEVER collides with tall right-side GAS/BRK/HB pedals or top-left Minimap! */
+  .hud-bottom-right.is-mobile-lifted {
+    bottom: auto;
+    right: auto;
+    top: max(10px, env(safe-area-inset-top));
+    left: 50%;
+    transform: translateX(-50%);
+    width: clamp(192px, 30vw, 232px);
+    padding: 7px 14px 7px;
+    border-right: 1px solid rgba(255, 255, 255, 0.16);
+    border-bottom: 3px solid var(--fh-accent);
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-top-telemetry {
+    margin-bottom: 6px;
+    gap: 10px;
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-speed-value {
+    font-size: 32px;
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-gear-block {
+    min-width: 40px;
+    padding: 2px 8px;
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-gear-value {
+    font-size: 20px;
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-rpm-bar {
+    height: 5px;
+  }
+
+  .hud-bottom-right.is-mobile-lifted .hud-rpm-footer {
+    font-size: 9px;
+  }
+
+  .hud-top-right {
+    top: max(10px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+  }
+
+  .hud-settings-btn {
+    padding: 8px 12px;
+    font-size: 10px;
+  }
+
+  .minimap-compact.is-mobile-layout {
+    top: max(10px, env(safe-area-inset-top));
+    left: max(12px, env(safe-area-inset-left));
+    width: clamp(92px, 23vh, 118px);
+    height: clamp(92px, 23vh, 118px);
+  }
+
+  /* Compact Settings Modal with smooth internal scrolling & 1-row slanted tabs */
+  .settings-backdrop {
+    padding:
+      max(14px, env(safe-area-inset-top))
+      max(18px, env(safe-area-inset-right))
+      max(18px, env(safe-area-inset-bottom))
+      max(18px, env(safe-area-inset-left));
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .settings-stage {
+    gap: 14px;
+  }
+
+  .settings-tab-row {
+    gap: 10px;
+  }
+
+  .fh-tab {
+    min-width: 108px;
+    padding: 9px 14px;
+    font-size: 12px;
+    box-shadow: 4px 4px 0 var(--fh-accent);
+  }
+
+  .settings-x-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .fh-row {
+    padding: 12px 14px;
+    gap: 14px;
+  }
+
+  .fh-row-title {
+    font-size: 16px;
+  }
+
+  .fh-row-desc {
+    font-size: 12px;
+  }
+
+  .settings-seg-btn {
+    min-width: 74px;
+    padding: 8px 10px;
+    font-size: 11px;
+  }
+
+  .settings-toggle-btn,
+  .settings-action-btn {
+    min-width: 140px;
+    padding: 9px 14px;
+    font-size: 11px;
+  }
+}
+
+@media (max-height: 520px) {
+  /* Keep Lobby, Garage, Maps & Update Log scrollable & zero-clipped on short landscape phones (375–430px tall) */
+  .lobby-screen {
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(14px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(14px, env(safe-area-inset-left));
+  }
+
+  .lobby-brand {
+    padding: 5px 12px;
+  }
+
+  .lobby-brand-mark {
+    font-size: 13px;
+  }
+
+  .lobby-nav-btn {
+    padding: 6px 11px;
+    font-size: 11px;
+  }
+
+  .lobby-view {
+    padding: 6px 0;
+    min-height: 0;
+  }
+
+  .lobby-view-home {
+    padding-left: 4px;
+    overflow-y: auto;
+    align-items: flex-start;
+  }
+
+  .lobby-hero-card {
+    width: min(330px, 86vw);
+    gap: 8px;
+  }
+
+  .lobby-logo {
+    font-size: clamp(32px, 8.5vh, 46px);
+  }
+
+  .lobby-divider {
+    margin: 2px 0;
+  }
+
+  .lobby-status-cell {
+    padding: 6px 10px;
+  }
+
+  .lobby-btn {
+    padding: 9px 14px;
+    font-size: 11px;
+  }
+
+  .lobby-btn-primary {
+    font-size: 12px;
+  }
+
+  .garage-float-specs,
+  .maps-float-info {
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding: 9px 12px;
+    gap: 6px;
+    width: min(300px, 52vw);
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .garage-specs-name,
+  .maps-info-name {
+    font-size: 20px;
+  }
+
+  .garage-specs-strip {
+    padding: 5px 0;
+    gap: 6px;
+  }
+
+  .maps-info-desc {
+    font-size: 11px;
+    line-height: 1.35;
+  }
+
+  .garage-vehicle-card {
+    flex: 0 0 156px;
+    padding: 8px 12px;
+  }
+
+  .map-rail-card {
+    flex: 0 0 186px;
+    padding: 8px 12px;
+  }
+
+  .garage-card-name,
+  .map-rail-name {
+    font-size: 13px;
+  }
+
+  .garage-drive-btn,
+  .maps-drive-btn {
+    min-width: 140px;
+    margin-bottom: 4px;
+  }
+
+  .lobby-scene-btn {
+    padding: 5px 10px;
+    font-size: 9px;
+  }
+
+  .lobby-footer-meta {
+    display: none;
+  }
+
+  /* Update Log Pop-up — guaranteed visible footer CTA + smooth internal body scroll */
+  .changelog-backdrop {
+    padding:
+      max(10px, env(safe-area-inset-top))
+      max(14px, env(safe-area-inset-right))
+      max(10px, env(safe-area-inset-bottom))
+      max(14px, env(safe-area-inset-left));
+  }
+
+  .changelog-modal {
+    max-height: calc(100dvh - 20px);
+  }
+
+  .changelog-header {
+    padding: 12px 18px 10px;
+    gap: 8px;
+  }
+
+  .changelog-heading {
+    font-size: 20px;
+  }
+
+  .changelog-body {
+    padding: 10px 18px;
+    gap: 8px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .changelog-item {
+    padding: 9px 12px;
+    gap: 10px;
+  }
+
+  .changelog-footer {
+    padding: 10px 18px 12px;
   }
 }
