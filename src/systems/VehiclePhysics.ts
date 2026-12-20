@@ -2,6 +2,19 @@ import * as THREE from 'three';
 import type { InputState } from '../core/Input';
 import type { VehicleConfig } from '../data/vehicles/types';
 
+export interface GroundSurfaceSample {
+  height: number;
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
+export type GroundHeightSampler = (
+  x: number,
+  z: number,
+  hintY?: number,
+) => GroundSurfaceSample;
+
 export interface VehiclePhysicsState {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
@@ -43,6 +56,10 @@ export interface VehiclePhysicsState {
   pitchAngle: number;
   /** Body roll angle in radians (cornering roll visual feedback) */
   rollAngle: number;
+  /** Road terrain pitch angle in radians (+nose up uphill) */
+  roadPitchAngle: number;
+  /** Road terrain roll angle in radians (+lean left) */
+  roadRollAngle: number;
 }
 
 const GRAVITY = 9.81;
@@ -60,6 +77,7 @@ const WORLD_HALF_BOUND = 4500;
  */
 export class VehiclePhysics {
   private readonly config: VehicleConfig;
+  private groundSampler: GroundHeightSampler | null = null;
 
   private readonly state: VehiclePhysicsState;
   private smoothedSteerInput = 0;
@@ -94,7 +112,14 @@ export class VehiclePhysics {
       isDrifting: false,
       pitchAngle: 0,
       rollAngle: 0,
+      roadPitchAngle: 0,
+      roadRollAngle: 0,
     };
+  }
+
+  /** Attaches an optional terrain/road height & normal sampler for elevated maps (e.g., Alpine Pass). */
+  public setGroundSampler(sampler: GroundHeightSampler | null): void {
+    this.groundSampler = sampler;
   }
 
   public getState(): Readonly<VehiclePhysicsState> {
@@ -132,6 +157,23 @@ export class VehiclePhysics {
     this.state.isDrifting = false;
     this.state.pitchAngle = 0;
     this.state.rollAngle = 0;
+    if (this.groundSampler) {
+      const g = this.groundSampler(position.x, position.z, position.y);
+      this.state.position.y = g.height;
+      const sinH = Math.sin(heading);
+      const cosH = Math.cos(heading);
+      const fwdX = -sinH;
+      const fwdZ = -cosH;
+      const rightX = cosH;
+      const rightZ = -sinH;
+      const slopeFwd = -(g.nx * fwdX + g.nz * fwdZ) / Math.max(g.ny, 0.25);
+      const slopeLat = -(g.nx * rightX + g.nz * rightZ) / Math.max(g.ny, 0.25);
+      this.state.roadPitchAngle = THREE.MathUtils.clamp(Math.atan(slopeFwd), -0.35, 0.35);
+      this.state.roadRollAngle = THREE.MathUtils.clamp(-Math.atan(slopeLat), -0.25, 0.25);
+    } else {
+      this.state.roadPitchAngle = 0;
+      this.state.roadRollAngle = 0;
+    }
     this.smoothedSteerInput = 0;
     this.shiftCutTimer = 0;
     this.shiftCooldown = 0;
@@ -291,11 +333,14 @@ export class VehiclePhysics {
       longitudinalForce -= Math.sign(forwardSpeed) * phys.brakeForce * 0.42;
     }
 
-    // Aerodynamic drag & rolling resistance
+    // Aerodynamic drag, rolling resistance & mild road slope gravity component
     const aeroDrag = 0.5 * AIR_DENSITY * phys.dragCoeff * FRONTAL_AREA_ESTIMATE * forwardSpeed * Math.abs(forwardSpeed);
     const rollingDrag = phys.rollingResistance * phys.mass * GRAVITY * Math.sign(forwardSpeed);
     if (Math.abs(forwardSpeed) > 0.05) {
       longitudinalForce -= aeroDrag + rollingDrag;
+    }
+    if (this.groundSampler && Math.abs(this.state.roadPitchAngle) > 0.004) {
+      longitudinalForce -= Math.sin(this.state.roadPitchAngle) * phys.mass * GRAVITY * 0.65;
     }
 
     const forwardAccel = longitudinalForce / phys.mass;
@@ -431,6 +476,37 @@ export class VehiclePhysics {
       -WORLD_HALF_BOUND,
       WORLD_HALF_BOUND,
     );
+
+    // Follow 3D road/terrain elevation & surface normal smoothly on mountain passes
+    if (this.groundSampler) {
+      const ground = this.groundSampler(
+        this.state.position.x,
+        this.state.position.z,
+        this.state.position.y,
+      );
+      const yAlpha = 1 - Math.exp(-26 * dt);
+      this.state.position.y = THREE.MathUtils.lerp(this.state.position.y, ground.height, yAlpha);
+
+      const slopeFwd = -(ground.nx * newForwardX + ground.nz * newForwardZ) / Math.max(ground.ny, 0.25);
+      const slopeLat = -(ground.nx * newRightX + ground.nz * newRightZ) / Math.max(ground.ny, 0.25);
+      const targetRoadPitch = THREE.MathUtils.clamp(Math.atan(slopeFwd), -0.35, 0.35);
+      const targetRoadRoll = THREE.MathUtils.clamp(-Math.atan(slopeLat), -0.25, 0.25);
+      const slopeAlpha = 1 - Math.exp(-12 * dt);
+      this.state.roadPitchAngle = THREE.MathUtils.lerp(
+        this.state.roadPitchAngle,
+        targetRoadPitch,
+        slopeAlpha,
+      );
+      this.state.roadRollAngle = THREE.MathUtils.lerp(
+        this.state.roadRollAngle,
+        targetRoadRoll,
+        slopeAlpha,
+      );
+    } else {
+      this.state.position.y = 0;
+      this.state.roadPitchAngle = 0;
+      this.state.roadRollAngle = 0;
+    }
 
     // 9. Derived Telemetry & Visual Chassis Pitch/Roll
     this.state.forwardSpeed = forwardSpeed;

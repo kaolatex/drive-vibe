@@ -9,7 +9,11 @@ import {
   type AudioPlaybackMode,
   type EngineAudioTelemetry,
 } from '../systems/EngineAudio';
-import { VehiclePhysics, type VehiclePhysicsState } from '../systems/VehiclePhysics';
+import {
+  VehiclePhysics,
+  type GroundHeightSampler,
+  type VehiclePhysicsState,
+} from '../systems/VehiclePhysics';
 
 export type ModelLoadStatus = 'loading' | 'glb' | 'placeholder';
 
@@ -110,8 +114,13 @@ export class Vehicle {
 
   public setPose(position: THREE.Vector3, heading: number): void {
     this.physics.reset(position, heading);
-    this.root.position.copy(position);
+    const synced = this.physics.getState();
+    this.root.position.copy(synced.position);
     this.root.rotation.set(0, heading, 0);
+  }
+
+  public setGroundSampler(sampler: GroundHeightSampler | null): void {
+    this.physics.setGroundSampler(sampler);
   }
 
   public getModelStatus(): ModelLoadStatus {
@@ -160,9 +169,17 @@ export class Vehicle {
       const targetLean = steerNorm * speedFactor * maxLeanRad;
       const leanAlpha = 1 - Math.exp(-8.5 * dt);
       this.smoothedLeanAngle = THREE.MathUtils.lerp(this.smoothedLeanAngle, targetLean, leanAlpha);
-      this.bodyGroup.rotation.set(state.pitchAngle * 0.85, 0, this.smoothedLeanAngle);
+      this.bodyGroup.rotation.set(
+        state.roadPitchAngle + state.pitchAngle * 0.85,
+        0,
+        state.roadRollAngle + this.smoothedLeanAngle,
+      );
     } else {
-      this.bodyGroup.rotation.set(state.pitchAngle, 0, state.rollAngle);
+      this.bodyGroup.rotation.set(
+        state.roadPitchAngle + state.pitchAngle,
+        0,
+        state.roadRollAngle + state.rollAngle,
+      );
     }
 
     // Animate mapped wheels (steering on front pivot, rolling spin on all 4)

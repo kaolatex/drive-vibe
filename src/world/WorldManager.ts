@@ -1,6 +1,12 @@
 import type { LightingPreset } from '../core/LightingPresets';
 import type { Scene } from '../core/Scene';
 import {
+  buildAlpinePassWorld,
+  type AlpineLobbyPoses,
+  type BuiltAlpinePassWorld,
+} from '../maps/alpinePass';
+import type { GroundHeightSampler } from '../systems/VehiclePhysics';
+import {
   OsmMapBuilder,
   type BuiltOsmWorld,
   type OsmMapData,
@@ -8,17 +14,20 @@ import {
 } from './OsmMapBuilder';
 
 export type WorldLoadStatus = 'fallback-grid' | 'loading' | 'loaded';
+export type ActiveWorldKind = 'none' | 'alpine' | 'osm';
 
 const DEFAULT_MAP_PATH = '/assets/maps/bangsaen.json';
 
 /**
- * Manages loading offline OSM map datasets and mounting them into the Three.js Scene.
- * Gracefully falls back to the flat grid proving ground if the map JSON is missing or invalid.
+ * Manages loading both procedural/spline worlds (Swiss Alpine Pass) and offline OSM datasets
+ * (Bangsaen Coast), cleanly disposing the previous world before mounting the next one.
  */
 export class WorldManager {
   private readonly scene: Scene;
-  private activeWorld: BuiltOsmWorld | null = null;
+  private activeOsmWorld: BuiltOsmWorld | null = null;
+  private activeAlpineWorld: BuiltAlpinePassWorld | null = null;
   private activeMapData: OsmMapData | null = null;
+  private activeKind: ActiveWorldKind = 'none';
   private status: WorldLoadStatus = 'fallback-grid';
   private disposed = false;
 
@@ -30,8 +39,42 @@ export class WorldManager {
     return this.status;
   }
 
+  public getActiveKind(): ActiveWorldKind {
+    return this.activeKind;
+  }
+
   public getMapData(): OsmMapData | null {
     return this.activeMapData;
+  }
+
+  public getAlpinePoses(): AlpineLobbyPoses | null {
+    return this.activeAlpineWorld?.lobbyPoses ?? null;
+  }
+
+  /** Returns a ground-height & surface-normal sampler when on elevated terrain (null on flat OSM maps). */
+  public getGroundSampler(): GroundHeightSampler | null {
+    if (!this.activeAlpineWorld) return null;
+    const alpine = this.activeAlpineWorld;
+    return (x, z, hintY) => alpine.sampleGround(x, z, hintY);
+  }
+
+  /** Builds and mounts the Swiss Alpine Pass 3-Layer Depth world synchronously. */
+  public loadAlpinePass(): AlpineLobbyPoses | null {
+    if (this.disposed) return null;
+    this.status = 'loading';
+    this.clearWorld();
+
+    const maxAnisotropy = this.scene.renderer.capabilities.getMaxAnisotropy();
+    const built = buildAlpinePassWorld(maxAnisotropy);
+    this.activeAlpineWorld = built;
+    this.activeMapData = built.minimapData;
+    this.activeKind = 'alpine';
+    this.scene.setMapAtmosphere('alpine');
+    this.scene.setTestGroundVisible(false);
+    this.scene.add(built.group);
+    this.status = 'loaded';
+
+    return built.lobbyPoses;
   }
 
   /**
@@ -71,8 +114,10 @@ export class WorldManager {
       }
 
       this.clearWorld();
-      this.activeWorld = built;
+      this.activeOsmWorld = built;
       this.activeMapData = mapData;
+      this.activeKind = 'osm';
+      this.scene.setMapAtmosphere('default');
       this.scene.setTestGroundVisible(false);
       this.scene.add(built.group);
       this.status = 'loaded';
@@ -85,22 +130,31 @@ export class WorldManager {
   }
 
   public clearWorld(): void {
-    if (!this.activeWorld) return;
-    this.scene.remove(this.activeWorld.group);
-    this.activeWorld.dispose();
-    this.activeWorld = null;
+    if (this.activeOsmWorld) {
+      this.scene.remove(this.activeOsmWorld.group);
+      this.activeOsmWorld.dispose();
+      this.activeOsmWorld = null;
+    }
+    if (this.activeAlpineWorld) {
+      this.scene.remove(this.activeAlpineWorld.group);
+      this.activeAlpineWorld.dispose();
+      this.activeAlpineWorld = null;
+    }
     this.activeMapData = null;
+    this.activeKind = 'none';
     this.scene.setTestGroundVisible(true);
     this.status = 'fallback-grid';
   }
 
   public update(dt: number): void {
-    this.activeWorld?.update(dt);
+    this.activeOsmWorld?.update(dt);
+    this.activeAlpineWorld?.update(dt);
   }
 
-  /** Syncs ocean Fresnel water shader and streetlight emissive intensity live to the active LightingPreset. */
+  /** Syncs shaders and lighting-dependent world materials to the active LightingPreset. */
   public applyLightingPreset(preset: LightingPreset): void {
-    this.activeWorld?.applyLightingPreset(preset);
+    this.activeOsmWorld?.applyLightingPreset(preset);
+    this.activeAlpineWorld?.applyLightingPreset(preset);
   }
 
   public dispose(): void {

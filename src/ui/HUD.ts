@@ -85,11 +85,19 @@ const GRAPHICS_OPTIONS: readonly { id: GraphicsQuality; label: string }[] = [
   { id: 'high', label: 'HIGH' },
 ];
 
-const LOBBY_SCENE_LABELS: Record<LobbySceneId, string> = {
-  showcase: '01 SHOWCASE',
-  garage: '02 GARAGE',
-  roundabout: '03 ROUNDABOUT',
-  beachfront: '04 BEACHFRONT',
+const LOBBY_SCENE_LABELS_BY_KIND: Record<'alpine' | 'osm', Record<LobbySceneId, string>> = {
+  alpine: {
+    showcase: '01 PASS HERO',
+    garage: '02 GARAGE',
+    roundabout: '03 OVERVIEW',
+    beachfront: '04 HAIRPINS',
+  },
+  osm: {
+    showcase: '01 SHOWCASE',
+    garage: '02 GARAGE',
+    roundabout: '03 ROUNDABOUT',
+    beachfront: '04 BEACHFRONT',
+  },
 };
 
 function renderLucideIcon(node: IconNode, size = 15, strokeWidth = 1.9): string {
@@ -144,7 +152,12 @@ export class HUD {
   private readonly lobbyMapsDriveBtn: HTMLButtonElement;
   private readonly lobbyHomeVehicleEl: HTMLElement;
   private readonly lobbyHomeVehicleCatEl: HTMLElement;
+  private readonly lobbyHomeEyebrowEl: HTMLElement;
+  private readonly lobbyHomeMapKickerEl: HTMLElement;
   private readonly lobbyHomeMapEl: HTMLElement;
+  private readonly lobbyHomeMapSubEl: HTMLElement;
+  private readonly settingsMapStatusDescEl: HTMLElement;
+  private readonly settingsMapStatusValEl: HTMLElement;
   private readonly garageVehicleListEl: HTMLElement;
   private readonly garageOrbitHintEl: HTMLElement;
   private readonly garageSpecNameEl: HTMLElement;
@@ -157,6 +170,7 @@ export class HUD {
   private readonly garageBarSpeedEl: HTMLElement;
   private readonly garageBarHandlingEl: HTMLElement;
   private readonly mapsListEl: HTMLElement;
+  private readonly mapInfoEyebrowEl: HTMLElement;
   private readonly mapInfoRegionEl: HTMLElement;
   private readonly mapInfoNameEl: HTMLElement;
   private readonly mapInfoStatusEl: HTMLElement;
@@ -295,7 +309,7 @@ export class HUD {
         <!-- TAB 1: HOME HERO VIEW -->
         <div class="lobby-view lobby-view-home" data-lobby-view="home">
           <div class="lobby-hero-card">
-            <div class="lobby-eyebrow">BANGSAEN COAST · CHONBURI</div>
+            <div class="lobby-eyebrow" data-ui="lobby-home-eyebrow">SWITZERLAND · ALPS</div>
             <h1 class="lobby-logo">DRIVE<br/>VIBE</h1>
             <div class="lobby-divider"></div>
 
@@ -306,9 +320,9 @@ export class HUD {
                 <span class="lobby-status-sub" data-ui="lobby-home-vehicle-cat">—</span>
               </div>
               <div class="lobby-status-cell">
-                <span class="lobby-status-kicker">MAP · ROADMAP</span>
+                <span class="lobby-status-kicker" data-ui="lobby-home-map-kicker">MAP · FLAGSHIP</span>
                 <span class="lobby-status-val" data-ui="lobby-home-map">—</span>
-                <span class="lobby-status-sub">IN DEVELOPMENT</span>
+                <span class="lobby-status-sub" data-ui="lobby-home-map-sub">LIVE</span>
               </div>
             </div>
 
@@ -411,7 +425,7 @@ export class HUD {
           <!-- Top-Left Floating Translucent Selected Map Info -->
           <aside class="maps-float-info" aria-label="Selected map details">
             <div class="maps-info-top">
-              <span class="maps-info-eyebrow">ROADMAP · IN DEVELOPMENT</span>
+              <span class="maps-info-eyebrow" data-ui="map-info-eyebrow">FLAGSHIP · LIVE</span>
               <span class="map-status-badge" data-ui="map-info-status">—</span>
             </div>
             <div class="maps-hero-info">
@@ -691,9 +705,9 @@ export class HUD {
                 <div class="fh-row fh-row-static" style="--r:1">
                   <div class="fh-row-meta">
                     <span class="fh-row-title">Active Map Status</span>
-                    <span class="fh-row-desc">Bangsaen Coast · อยู่ระหว่างพัฒนา Roadmap</span>
+                    <span class="fh-row-desc" data-ui="settings-map-status-desc">—</span>
                   </div>
-                  <span class="fh-row-value">IN DEVELOPMENT</span>
+                  <span class="fh-row-value" data-ui="settings-map-status-val">—</span>
                 </div>
               </div>
             </div>
@@ -722,7 +736,12 @@ export class HUD {
     this.lobbyMapsDriveBtn = this.query('[data-ui="lobby-maps-drive"]') as HTMLButtonElement;
     this.lobbyHomeVehicleEl = this.query('[data-ui="lobby-home-vehicle"]');
     this.lobbyHomeVehicleCatEl = this.query('[data-ui="lobby-home-vehicle-cat"]');
+    this.lobbyHomeEyebrowEl = this.query('[data-ui="lobby-home-eyebrow"]');
+    this.lobbyHomeMapKickerEl = this.query('[data-ui="lobby-home-map-kicker"]');
     this.lobbyHomeMapEl = this.query('[data-ui="lobby-home-map"]');
+    this.lobbyHomeMapSubEl = this.query('[data-ui="lobby-home-map-sub"]');
+    this.settingsMapStatusDescEl = this.query('[data-ui="settings-map-status-desc"]');
+    this.settingsMapStatusValEl = this.query('[data-ui="settings-map-status-val"]');
     this.garageVehicleListEl = this.query('[data-ui="garage-vehicle-list"]');
     this.garageOrbitHintEl = this.query('[data-ui="garage-orbit-hint"]');
     this.garageSpecNameEl = this.query('[data-ui="garage-spec-name"]');
@@ -735,6 +754,7 @@ export class HUD {
     this.garageBarSpeedEl = this.query('[data-ui="garage-bar-speed"]');
     this.garageBarHandlingEl = this.query('[data-ui="garage-bar-handling"]');
     this.mapsListEl = this.query('[data-ui="maps-list"]');
+    this.mapInfoEyebrowEl = this.query('[data-ui="map-info-eyebrow"]');
     this.mapInfoRegionEl = this.query('[data-ui="map-info-region"]');
     this.mapInfoNameEl = this.query('[data-ui="map-info-name"]');
     this.mapInfoStatusEl = this.query('[data-ui="map-info-status"]');
@@ -1141,14 +1161,28 @@ export class HUD {
   private updateMapInfoOverlay(mapId: string): void {
     const m = this.mapConfigMap.get(mapId);
     if (!m) return;
+    const isLive = m.status === 'live';
+    this.mapInfoEyebrowEl.textContent = m.category;
     this.mapInfoRegionEl.textContent = m.region;
     this.mapInfoNameEl.textContent = m.name;
     this.mapInfoStatusEl.textContent = m.statusLabel;
-    this.mapInfoStatusEl.classList.toggle('is-live', m.playable);
+    this.mapInfoStatusEl.classList.toggle('is-live', isLive);
     this.mapInfoDescEl.textContent = m.description;
     this.mapInfoTagsEl.innerHTML = m.highlights
       .map((tag) => `<span class="map-tag">${tag}</span>`)
       .join('');
+
+    this.lobbyHomeEyebrowEl.textContent = m.region;
+    this.lobbyHomeMapKickerEl.textContent = isLive ? 'MAP · FLAGSHIP' : 'MAP · ROADMAP';
+    this.lobbyHomeMapSubEl.textContent = m.statusLabel;
+    this.settingsMapStatusDescEl.textContent = `${m.name} · ${m.region}`;
+    this.settingsMapStatusValEl.textContent = m.statusLabel;
+
+    const labels = LOBBY_SCENE_LABELS_BY_KIND[m.kind];
+    for (const [id, btn] of this.lobbySceneButtonMap) {
+      const span = btn.querySelector('span');
+      if (span) span.textContent = labels[id];
+    }
   }
 
   private populateMapCards(maps: readonly MapConfig[]): void {
@@ -1156,7 +1190,8 @@ export class HUD {
     this.mapCardButtonMap.clear();
 
     for (const m of maps) {
-      // Compact slanted horizontal Map card (scales cleanly from 3 to 50+ maps)
+      const isLive = m.status === 'live';
+      // Compact slanted horizontal Map card (scales cleanly from 2 to 50+ maps)
       const card = document.createElement('button');
       card.type = 'button';
       card.className = m.playable ? 'map-rail-card' : 'map-rail-card is-disabled';
@@ -1169,7 +1204,7 @@ export class HUD {
         <span class="map-rail-inner">
           <span class="map-rail-top">
             <span class="map-rail-region">${m.region}</span>
-            <span class="map-rail-dot ${m.playable ? 'is-live' : ''}">${m.playable ? 'LIVE' : 'SOON'}</span>
+            <span class="map-rail-dot ${isLive ? 'is-live' : ''}">${m.statusLabel}</span>
           </span>
           <span class="map-rail-name">${m.name}</span>
         </span>
@@ -1185,12 +1220,13 @@ export class HUD {
   private populateLobbySceneButtons(): void {
     this.lobbySceneBarEl.textContent = '';
     this.lobbySceneButtonMap.clear();
+    const initialLabels = LOBBY_SCENE_LABELS_BY_KIND.alpine;
     for (const id of LOBBY_SCENE_ORDER) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'lobby-scene-btn';
       btn.dataset.lobbyScene = id;
-      btn.innerHTML = `<span>${LOBBY_SCENE_LABELS[id]}</span>`;
+      btn.innerHTML = `<span>${initialLabels[id]}</span>`;
       btn.setAttribute('aria-pressed', 'false');
       this.lobbySceneBarEl.appendChild(btn);
       this.lobbySceneButtonMap.set(id, btn);

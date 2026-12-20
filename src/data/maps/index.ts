@@ -1,7 +1,9 @@
-export type MapStatus = 'roadmap-playable' | 'roadmap-soon';
+export type MapStatus = 'live' | 'roadmap-playable';
+export type MapKind = 'alpine' | 'osm';
 
 export interface MapConfig {
   readonly id: string;
+  readonly kind: MapKind;
   readonly name: string;
   readonly region: string;
   readonly category: string;
@@ -13,45 +15,35 @@ export interface MapConfig {
   readonly playable: boolean;
 }
 
-export const DEFAULT_MAP_ID = 'bangsaen-coast';
+export const DEFAULT_MAP_ID = 'alpine-pass';
 
 export const MAP_CATALOG: readonly MapConfig[] = [
   {
+    id: 'alpine-pass',
+    kind: 'alpine',
+    name: 'ALPINE PASS',
+    region: 'SWITZERLAND · ALPS',
+    category: 'FLAGSHIP · LIVE',
+    status: 'live',
+    statusLabel: 'LIVE',
+    description:
+      'เส้นทางไต่เขาและโค้งหักศอกสไตล์ Furka / Susten Pass ท่ามกลางหุบเขาหญ้าเขียว ป่าสน และยอดเขาหิมะแอลป์ รองรับการขับขี่ขึ้น-ลงเนินจริง',
+    highlights: ['HAIRPIN TURNS', '3-LAYER DEPTH', 'GUARDRAILS', 'ALPINE PEAKS'],
+    playable: true,
+  },
+  {
     id: 'bangsaen-coast',
+    kind: 'osm',
     name: 'BANGSAEN COAST',
     region: 'CHONBURI · THAILAND',
     category: 'ROADMAP · IN DEVELOPMENT',
     status: 'roadmap-playable',
-    statusLabel: 'IN DEVELOPMENT · TESTABLE',
+    statusLabel: 'IN DEV',
     description:
-      'วงเวียนบางแสน ถนนอิฐตัวหนอนหาดวอนนภา ทางเดินลงหาดบางแสน และเส้นทางไปเขาสามมุข — อยู่ในแผนพัฒนา Roadmap เปิดให้ทดลองขับจริงได้ทันที',
+      'วงเวียนบางแสน ถนนอิฐตัวหนอนหาดวอนนภา ทางเดินลงหาดบางแสน และเส้นทางไปเขาสามมุข — อยู่ในแผนพัฒนา Roadmap (กำลังพัฒนา)',
     highlights: ['ROUNDABOUT', 'WONNAPHA PAVERS', 'BEACH WALK', 'KHAO SAM MUK'],
     osmPath: '/assets/maps/bangsaen.json',
     playable: true,
-  },
-  {
-    id: 'khao-sam-muk-touge',
-    name: 'KHAO SAM MUK TOUGE',
-    region: 'CHONBURI · COASTAL CLIFF',
-    category: 'ROADMAP · IN DEVELOPMENT',
-    status: 'roadmap-soon',
-    statusLabel: 'ROADMAP · COMING SOON',
-    description:
-      'เส้นทางเลียบหน้าผาเขาสามมุขและโค้งขึ้นเขาชมวิวทะเล สำหรับสายขับโค้งและซูเปอร์ไบค์',
-    highlights: ['CLIFF ROAD', 'HAIRPIN CORNERS', 'SEA OVERLOOK'],
-    playable: false,
-  },
-  {
-    id: 'chonburi-bay-express',
-    name: 'CHONBURI BAY EXPRESS',
-    region: 'COASTAL ELEVATED HIGHWAY',
-    category: 'ROADMAP · IN DEVELOPMENT',
-    status: 'roadmap-soon',
-    statusLabel: 'ROADMAP · COMING SOON',
-    description:
-      'ทางยกระดับเลียบอ่าวชลบุรีสำหรับการวิ่งทำความเร็วปลายยาวต่อเนื่องทั้งกลางวันและยามเย็น',
-    highlights: ['TOP SPEED', 'MULTI-LANE', 'COASTAL BRIDGE'],
-    playable: false,
   },
 ];
 

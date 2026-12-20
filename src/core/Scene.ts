@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -17,6 +18,11 @@ export type { LightingPreset, LightingPresetId } from './LightingPresets';
 export { LIGHTING_PRESETS } from './LightingPresets';
 
 export type GraphicsQuality = 'low' | 'med' | 'high';
+export type MapAtmosphereMode = 'default' | 'alpine';
+
+const ALPINE_HDRI_PATH = '/hdri/alpine_day.hdr';
+const ALPINE_DAY_FOG_COLOR = 0xb8d4ea;
+const ALPINE_DAY_FOG_DENSITY = 0.00058;
 
 interface GraphicsQualityProfile {
   readonly maxPixelRatio: number;
@@ -153,6 +159,11 @@ export class Scene {
 
   private readonly pmremGenerator: THREE.PMREMGenerator;
   private readonly textureLoader = new THREE.TextureLoader();
+  private readonly rgbeLoader = new RGBELoader();
+  private atmosphereMode: MapAtmosphereMode = 'default';
+  private alpineHdriCache: CachedSky | null = null;
+  private alpineHdriInFlight = false;
+  private alpineHdriFailed = false;
   private readonly fallbackSky: Sky;
   private readonly skyBakeScene: THREE.Scene;
   private readonly skyBakeMesh: Sky;
@@ -331,8 +342,15 @@ export class Scene {
     this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
     this.hemiLight.intensity = preset.hemiIntensity;
 
-    this.fog.color.setHex(preset.fogColor);
-    this.fog.density = preset.fogDensity;
+    this.fog.color.setHex(
+      this.atmosphereMode === 'alpine' && preset.id === 'day'
+        ? ALPINE_DAY_FOG_COLOR
+        : preset.fogColor,
+    );
+    this.fog.density =
+      this.atmosphereMode === 'alpine' && preset.id === 'day'
+        ? ALPINE_DAY_FOG_DENSITY
+        : preset.fogDensity;
 
     this.renderer.toneMappingExposure = preset.exposure;
 
@@ -370,15 +388,23 @@ export class Scene {
     this.groundMesh.visible = visible;
   }
 
-  /** Keeps the 2048x2048 directional shadow frustum tightly centered around the active target. */
+  /** Switches sky/fog atmosphere profile cleanly between coastal Bangsaen and Swiss Alpine Pass. */
+  public setMapAtmosphere(mode: MapAtmosphereMode): void {
+    if (this.atmosphereMode === mode) return;
+    this.atmosphereMode = mode;
+    this.setLightingPreset(this.activePreset.id);
+  }
+
+  /** Keeps the 2048x2048 directional shadow frustum tightly centered around the active target (including mountain elevation Y). */
   public updateShadowFocus(worldPosition: THREE.Vector3): void {
     const snapX = Math.round(worldPosition.x * 2) * 0.5;
+    const snapY = Math.round(worldPosition.y * 2) * 0.5;
     const snapZ = Math.round(worldPosition.z * 2) * 0.5;
 
-    this.sunTarget.position.set(snapX, 0, snapZ);
+    this.sunTarget.position.set(snapX, snapY, snapZ);
     this.sunLight.position.set(
       snapX + this.activeSunOffset.x,
-      this.activeSunOffset.y,
+      snapY + this.activeSunOffset.y,
       snapZ + this.activeSunOffset.z,
     );
   }
@@ -506,6 +532,27 @@ export class Scene {
   }
 
   private applySkyAndEnvironment(preset: LightingPreset): void {
+    // Alpine Pass Day mode prioritizes `/hdri/alpine_day.hdr` with crisp procedural blue sky fallback
+    if (this.atmosphereMode === 'alpine' && preset.id === 'day') {
+      if (this.alpineHdriCache) {
+        this.mountCachedSky(this.alpineHdriCache, preset);
+        return;
+      }
+      this.applyProceduralSkyFallback({
+        ...preset,
+        skyShader: {
+          turbidity: 1.6,
+          rayleigh: 1.65,
+          mieCoefficient: 0.0028,
+          mieDirectionalG: 0.78,
+        },
+      });
+      if (!this.alpineHdriFailed && !this.alpineHdriInFlight) {
+        this.loadAlpineHdri(preset);
+      }
+      return;
+    }
+
     const cached = this.skyCache.get(preset.id);
     if (cached) {
       this.mountCachedSky(cached, preset);
@@ -518,6 +565,38 @@ export class Scene {
     if (!this.skyFailed.has(preset.id) && !this.skyInFlight.has(preset.id)) {
       this.loadPresetSkyTexture(preset);
     }
+  }
+
+  private loadAlpineHdri(preset: LightingPreset): void {
+    this.alpineHdriInFlight = true;
+    fetch(ALPINE_HDRI_PATH)
+      .then((res) => {
+        const ct = res.headers.get('content-type') ?? '';
+        if (!res.ok || ct.includes('text/html')) {
+          throw new Error('Missing alpine HDRI');
+        }
+        return this.rgbeLoader.loadAsync(ALPINE_HDRI_PATH);
+      })
+      .then((hdrTex) => {
+        this.alpineHdriInFlight = false;
+        if (this.disposed) {
+          hdrTex.dispose();
+          return;
+        }
+        hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+        const envTarget = this.pmremGenerator.fromEquirectangular(hdrTex);
+        this.alpineHdriCache = { background: hdrTex, envTarget };
+        if (this.atmosphereMode === 'alpine' && this.activePreset.id === 'day') {
+          this.mountCachedSky(this.alpineHdriCache, preset);
+        }
+      })
+      .catch(() => {
+        this.alpineHdriInFlight = false;
+        this.alpineHdriFailed = true;
+        console.info(
+          `[Scene] Optional HDRI not found (${ALPINE_HDRI_PATH}) — using crisp procedural Alpine sky fallback.`,
+        );
+      });
   }
 
   private mountCachedSky(cached: CachedSky, preset: LightingPreset): void {
@@ -605,6 +684,11 @@ export class Scene {
     if (this.fallbackEnvTarget) {
       this.fallbackEnvTarget.dispose();
       this.fallbackEnvTarget = null;
+    }
+    if (this.alpineHdriCache) {
+      this.alpineHdriCache.envTarget.dispose();
+      this.alpineHdriCache.background.dispose();
+      this.alpineHdriCache = null;
     }
     for (const cached of this.skyCache.values()) {
       cached.envTarget.dispose();

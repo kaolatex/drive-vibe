@@ -218,6 +218,12 @@ export class Camera {
     target: CameraTarget,
     landmarkPos: THREE.Vector3 | null,
     dt: number,
+    alpinePoses?: {
+      showcaseLookAt: THREE.Vector3;
+      overviewCenter: THREE.Vector3;
+      hairpinStart: THREE.Vector3;
+      hairpinLookAt: THREE.Vector3;
+    } | null,
   ): void {
     const safeDt = Math.max(dt, 1e-4);
     this.titleClock += safeDt;
@@ -253,40 +259,69 @@ export class Camera {
       );
       desiredFov = 42;
     } else if (this.lobbyScene === 'roundabout') {
-      // Wide elevated aerial sweep centered over Bangsaen Roundabout & beachfront plazas
-      const centerX = landmarkPos ? landmarkPos.x - 16 : 114;
-      const centerZ = landmarkPos ? landmarkPos.z - 6 : -76;
-      const orbitAngle = -0.65 + Math.sin(this.titleClock * 0.14) * 0.42;
-      const radius = 86;
-      const height = 48 + Math.sin(this.titleClock * 0.19) * 4.5;
+      if (alpinePoses) {
+        // High sweeping aerial overview of the Swiss Alpine Pass hairpin stack & peaks
+        const c = alpinePoses.overviewCenter;
+        const orbitAngle = -0.35 + Math.sin(this.titleClock * 0.1) * 0.35;
+        const radius = 340;
+        const height = c.y + 185 + Math.sin(this.titleClock * 0.14) * 14;
 
-      this.desiredPos.set(
-        centerX + Math.sin(orbitAngle) * radius,
-        height,
-        centerZ + Math.cos(orbitAngle) * radius,
-      );
-      this.desiredLookAt.set(centerX + 4, 1.5, centerZ + 8);
-      desiredFov = 48;
+        this.desiredPos.set(
+          c.x + Math.sin(orbitAngle) * radius,
+          height,
+          c.z + Math.cos(orbitAngle) * radius,
+        );
+        this.desiredLookAt.set(c.x, c.y + 18, c.z - 40);
+        desiredFov = 50;
+      } else {
+        // Wide elevated aerial sweep centered over Bangsaen Roundabout & beachfront plazas
+        const centerX = landmarkPos ? landmarkPos.x - 16 : 114;
+        const centerZ = landmarkPos ? landmarkPos.z - 6 : -76;
+        const orbitAngle = -0.65 + Math.sin(this.titleClock * 0.14) * 0.42;
+        const radius = 86;
+        const height = 48 + Math.sin(this.titleClock * 0.19) * 4.5;
+
+        this.desiredPos.set(
+          centerX + Math.sin(orbitAngle) * radius,
+          height,
+          centerZ + Math.cos(orbitAngle) * radius,
+        );
+        this.desiredLookAt.set(centerX + 4, 1.5, centerZ + 8);
+        desiredFov = 48;
+      }
     } else if (this.lobbyScene === 'beachfront') {
-      // Scenic coastal pan gliding smoothly along Wonnapha beachfront pavers, rocks & ocean
-      const glide = Math.sin(this.titleClock * 0.15);
-      const baseX = 165 + glide * 34;
-      const baseZ = 82 + glide * 50;
-      this.desiredPos.set(baseX - 18, 9.5 + Math.sin(this.titleClock * 0.22) * 1.4, baseZ - 14);
-      this.desiredLookAt.set(baseX + 26, 2.2, baseZ + 44);
-      desiredFov = 46;
+      if (alpinePoses) {
+        // Dramatic slow glide overlooking Furka-style hairpin curve & alpine snow peaks
+        const glide = Math.sin(this.titleClock * 0.16);
+        this.desiredPos.set(
+          alpinePoses.hairpinStart.x + glide * 24,
+          alpinePoses.hairpinStart.y + Math.sin(this.titleClock * 0.21) * 4,
+          alpinePoses.hairpinStart.z + glide * 16,
+        );
+        this.desiredLookAt.copy(alpinePoses.hairpinLookAt);
+        desiredFov = 48;
+      } else {
+        // Scenic coastal pan gliding smoothly along Wonnapha beachfront pavers, rocks & ocean
+        const glide = Math.sin(this.titleClock * 0.15);
+        const baseX = 165 + glide * 34;
+        const baseZ = 82 + glide * 50;
+        this.desiredPos.set(baseX - 18, 9.5 + Math.sin(this.titleClock * 0.22) * 1.4, baseZ - 14);
+        this.desiredLookAt.set(baseX + 26, 2.2, baseZ + 44);
+        desiredFov = 46;
+      }
     } else {
-      // Default `showcase` (HOME): hero vehicle in foreground with Bangsaen Roundabout behind
+      // Default `showcase` (HOME): hero vehicle with iconic map backdrop behind
       let baseYaw = target.heading + Math.PI * 0.72;
-      if (landmarkPos) {
-        const awayX = target.position.x - landmarkPos.x;
-        const awayZ = target.position.z - landmarkPos.z;
+      const focusLandmark = alpinePoses ? alpinePoses.showcaseLookAt : landmarkPos;
+      if (focusLandmark) {
+        const awayX = target.position.x - focusLandmark.x;
+        const awayZ = target.position.z - focusLandmark.z;
         if (awayX * awayX + awayZ * awayZ > 4) {
           baseYaw = Math.atan2(awayX, awayZ) - 0.34;
         }
       }
 
-      const sweepAngle = baseYaw + Math.sin(this.titleClock * 0.22) * 0.32;
+      const sweepAngle = baseYaw + Math.sin(this.titleClock * 0.22) * 0.28;
       const orbitDist = isCompactBike ? 4.35 : TITLE_ORBIT_DISTANCE;
       const height = (isCompactBike ? 1.32 : TITLE_ORBIT_HEIGHT) + Math.sin(this.titleClock * 0.16) * 0.2;
 
@@ -308,10 +343,10 @@ export class Camera {
         target.position.z + camLeftZ * (isCompactBike ? 0.8 : 1.15),
       );
 
-      if (landmarkPos) {
+      if (focusLandmark) {
         this.desiredLookAt.lerp(
-          this.forwardVec.set(landmarkPos.x, 3.2, landmarkPos.z),
-          0.1,
+          this.forwardVec.set(focusLandmark.x, alpinePoses ? focusLandmark.y : 3.2, focusLandmark.z),
+          alpinePoses ? 0.16 : 0.1,
         );
       }
       desiredFov = TITLE_FOV;

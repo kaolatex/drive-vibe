@@ -21,8 +21,8 @@ const IDLE_FREECAM_INPUT: Readonly<FreeCamInputState> = {
 
 // Hero showcase spot on Bangsaen Sai 1 directly in front of Bangsaen Roundabout Monument
 const BANGSAEN_ROUNDABOUT_POS = new THREE.Vector3(130.27, 0, -69.97);
-const TITLE_SHOWCASE_POS = new THREE.Vector3(86.2, 0, -64.6);
-const TITLE_SHOWCASE_HEADING = Math.atan2(15.4, -10.6); // Points cleanly toward beachfront corner (70.8, -54.0)
+const BANGSAEN_SHOWCASE_POS = new THREE.Vector3(86.2, 0, -64.6);
+const BANGSAEN_SHOWCASE_HEADING = Math.atan2(15.4, -10.6);
 
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -58,10 +58,21 @@ function bootstrap(): void {
   activeVehicle.setAudioMasterVolume(masterVolume);
   scene.add(activeVehicle.root);
 
+  const syncVehicleGroundSampler = (): void => {
+    activeVehicle.setGroundSampler(worldManager.getGroundSampler());
+  };
+
   const placeVehicleAtShowcase = (): void => {
+    const alpinePoses = worldManager.getAlpinePoses();
+    if (alpinePoses) {
+      const s = alpinePoses.spawn;
+      activeVehicle.setPose(new THREE.Vector3(s.x, s.y, s.z), s.heading);
+      camera.snapToHeading(s.heading);
+      return;
+    }
     if (mapLoaded) {
-      activeVehicle.setPose(TITLE_SHOWCASE_POS, TITLE_SHOWCASE_HEADING);
-      camera.snapToHeading(TITLE_SHOWCASE_HEADING);
+      activeVehicle.setPose(BANGSAEN_SHOWCASE_POS, BANGSAEN_SHOWCASE_HEADING);
+      camera.snapToHeading(BANGSAEN_SHOWCASE_HEADING);
     } else {
       activeVehicle.setPose(new THREE.Vector3(0, 0, 0), 0);
       camera.snapToHeading(0);
@@ -70,7 +81,9 @@ function bootstrap(): void {
 
   const minimap = new Minimap(container, {
     onTeleport: (target) => {
-      const dest = new THREE.Vector3(target.x, 0, target.z);
+      const sampler = worldManager.getGroundSampler();
+      const y = sampler ? sampler(target.x, target.z).height : 0;
+      const dest = new THREE.Vector3(target.x, y, target.z);
       activeVehicle.setPose(dest, target.heading);
       camera.snapToHeading(target.heading);
       if (camera.isAdminMode()) {
@@ -86,20 +99,49 @@ function bootstrap(): void {
   minimap.setVisible(false);
   minimap.setMobileLayout(mobileGuiEnabled);
 
-  // Load offline Bangsaen OSM map, hydrate minimap cache, and park hero car at Bangsaen Roundabout
-  void worldManager.loadOsmMap('/assets/maps/bangsaen.json').then((spawn) => {
+  let mapSwitchToken = 0;
+
+  const loadSelectedMap = async (mapId: string): Promise<void> => {
+    const cfg = getMapConfig(mapId);
+    if (!cfg.playable) return;
+    selectedMapId = cfg.id;
+    const token = ++mapSwitchToken;
+
+    if (cfg.kind === 'alpine') {
+      const poses = worldManager.loadAlpinePass();
+      if (token !== mapSwitchToken) return;
+      const mapData = worldManager.getMapData();
+      if (mapData) {
+        minimap.setMapData(mapData);
+        mapLoaded = true;
+      }
+      syncVehicleGroundSampler();
+      if (poses) {
+        activeVehicle.setPose(
+          new THREE.Vector3(poses.spawn.x, poses.spawn.y, poses.spawn.z),
+          poses.spawn.heading,
+        );
+        camera.snapToHeading(poses.spawn.heading);
+      }
+      return;
+    }
+
+    const spawn = await worldManager.loadOsmMap(cfg.osmPath);
+    if (token !== mapSwitchToken) return;
     const mapData = worldManager.getMapData();
     if (mapData) {
       minimap.setMapData(mapData);
       mapLoaded = true;
     }
-    if (!spawn) return;
-    const phys = activeVehicle.getPhysicsState();
-    if (screenMode === 'title' || phys.position.lengthSq() < 4) {
-      activeVehicle.setPose(TITLE_SHOWCASE_POS, TITLE_SHOWCASE_HEADING);
-      camera.snapToHeading(TITLE_SHOWCASE_HEADING);
+    syncVehicleGroundSampler();
+    if (spawn) {
+      activeVehicle.setPose(BANGSAEN_SHOWCASE_POS, BANGSAEN_SHOWCASE_HEADING);
+      camera.snapToHeading(BANGSAEN_SHOWCASE_HEADING);
     }
-  });
+  };
+
+  // Boot immediately into the flagship LIVE map (`alpine-pass` — Swiss Alpine Pass)
+  void loadSelectedMap(DEFAULT_MAP_ID);
 
   const switchVehicle = (vehicleId: string): void => {
     if (vehicleId === activeVehicle.config.id) return;
@@ -113,6 +155,7 @@ function bootstrap(): void {
     activeVehicle.dispose();
 
     const nextVehicle = new Vehicle(getVehicleConfig(vehicleId));
+    nextVehicle.setGroundSampler(worldManager.getGroundSampler());
     nextVehicle.setPose(spawnPos, spawnHeading);
     nextVehicle.setAudioMuted(audioMuted);
     nextVehicle.setAudioMasterVolume(masterVolume);
@@ -212,9 +255,8 @@ function bootstrap(): void {
     },
     onSelectVehicle: switchVehicle,
     onSelectMap: (mapId) => {
-      const cfg = getMapConfig(mapId);
-      if (cfg.playable) {
-        selectedMapId = cfg.id;
+      if (mapId !== selectedMapId) {
+        void loadSelectedMap(mapId);
       }
     },
     onSelectLobbyScene: (sceneId: LobbySceneId) => {
@@ -345,10 +387,12 @@ function bootstrap(): void {
       const isAdmin = camera.isAdminMode();
 
       if (screenMode === 'title') {
+        const alpinePoses = worldManager.getAlpinePoses();
         camera.updateTitleShowcase(
           camTarget,
-          mapLoaded ? BANGSAEN_ROUNDABOUT_POS : null,
+          !alpinePoses && mapLoaded ? BANGSAEN_ROUNDABOUT_POS : null,
           dt,
+          alpinePoses,
         );
         scene.updateShadowFocus(camTarget.position);
       } else if (isAdmin) {
@@ -410,12 +454,13 @@ function bootstrap(): void {
 
   engine.start();
 
-  // Lightweight QA / telemetry bridge for Phase D route & FPS verification (zero runtime overhead)
+  // Lightweight QA / telemetry bridge for route, map & FPS verification (zero runtime overhead)
   (
     window as unknown as {
       __DRIVE_VIBE_QA__?: {
         play: () => void;
         switchVehicle: (vehicleId: string) => void;
+        switchMap: (mapId: string) => Promise<void>;
         teleport: (x: number, z: number, headingRad: number) => void;
         setAerialCamera: (x: number, y: number, z: number, yaw: number, pitch: number) => void;
         exitAerialCamera: () => void;
@@ -427,6 +472,7 @@ function bootstrap(): void {
           geometries: number;
           textures: number;
           screenMode: ScreenMode;
+          mapId: string;
           vehicleId: string;
           modelStatus: string;
           pos: { x: number; y: number; z: number };
@@ -442,8 +488,11 @@ function bootstrap(): void {
     switchVehicle: (vehicleId: string) => {
       switchVehicle(vehicleId);
     },
+    switchMap: (mapId: string) => loadSelectedMap(mapId),
     teleport: (x: number, z: number, headingRad: number) => {
-      const dest = new THREE.Vector3(x, 0, z);
+      const sampler = worldManager.getGroundSampler();
+      const y = sampler ? sampler(x, z).height : 0;
+      const dest = new THREE.Vector3(x, y, z);
       activeVehicle.setPose(dest, headingRad);
       camera.snapToHeading(headingRad);
       if (camera.isAdminMode()) {
@@ -469,6 +518,7 @@ function bootstrap(): void {
         geometries: info.memory.geometries,
         textures: info.memory.textures,
         screenMode,
+        mapId: selectedMapId,
         vehicleId: activeVehicle.config.id,
         modelStatus: activeVehicle.getModelStatus(),
         pos: {
