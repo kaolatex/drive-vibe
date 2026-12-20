@@ -1,5 +1,16 @@
 export type TouchControlKey = 'left' | 'right' | 'throttle' | 'brake' | 'handbrake';
 
+export interface ExternalDrivingInput {
+  /** Analog steering from external device: -1 (full left) .. +1 (full right) */
+  steer: number;
+  /** Analog accelerator: 0..1 */
+  throttle: number;
+  /** Analog brake/reverse: 0..1 */
+  brake: number;
+  /** Handbrake state */
+  handbrake: boolean;
+}
+
 export interface InputState {
   /** 0..1 forward accelerator input */
   throttle: number;
@@ -44,6 +55,12 @@ export class Input {
     right: false,
     throttle: false,
     brake: false,
+    handbrake: false,
+  };
+  private readonly externalInput: ExternalDrivingInput = {
+    steer: 0,
+    throttle: 0,
+    brake: 0,
     handbrake: false,
   };
   private readonly cameraToggleListeners = new Set<VoidCallback>();
@@ -125,15 +142,49 @@ export class Input {
     this.touchControls.handbrake = false;
   }
 
-  /** Returns the current normalized driving input snapshot (merged keyboard + multi-touch). */
+  /**
+   * Feeds real-time analog input from an external wireless controller (e.g. Phone Joystick via WebRTC).
+   * Preserves keyboard & touch inputs cleanly and unlocks Web Audio on first active pedal/steer gesture.
+   */
+  public setExternalInput(packet: Readonly<ExternalDrivingInput>): void {
+    const steer = Number.isFinite(packet.steer)
+      ? Math.max(-1, Math.min(1, packet.steer))
+      : 0;
+    const throttle = Number.isFinite(packet.throttle)
+      ? Math.max(0, Math.min(1, packet.throttle))
+      : 0;
+    const brake = Number.isFinite(packet.brake)
+      ? Math.max(0, Math.min(1, packet.brake))
+      : 0;
+    const handbrake = Boolean(packet.handbrake);
+
+    if (throttle > 0.05 || brake > 0.05 || handbrake || Math.abs(steer) > 0.12) {
+      this.triggerFirstInteraction();
+    }
+
+    this.externalInput.steer = steer;
+    this.externalInput.throttle = throttle;
+    this.externalInput.brake = brake;
+    this.externalInput.handbrake = handbrake;
+  }
+
+  /** Immediately zeroes all external controller inputs (auto-called on WebRTC disconnect to prevent stuck throttle). */
+  public clearExternalInput(): void {
+    this.externalInput.steer = 0;
+    this.externalInput.throttle = 0;
+    this.externalInput.brake = 0;
+    this.externalInput.handbrake = false;
+  }
+
+  /** Returns the current normalized driving input snapshot (merged keyboard + multi-touch + analog phone joystick). */
   public getState(): Readonly<InputState> {
-    const throttle =
+    const kbThrottle =
       this.pressedCodes.has('KeyW') ||
       this.pressedCodes.has('ArrowUp') ||
       this.touchControls.throttle
         ? 1
         : 0;
-    const brake =
+    const kbBrake =
       this.pressedCodes.has('KeyS') ||
       this.pressedCodes.has('ArrowDown') ||
       this.touchControls.brake
@@ -152,10 +203,17 @@ export class Input {
         ? 1
         : 0;
 
-    this.state.throttle = throttle;
-    this.state.brake = brake;
-    this.state.steer = left - right;
-    this.state.handbrake = this.pressedCodes.has('Space') || this.touchControls.handbrake;
+    const kbSteer = left - right;
+    // Phone packet convention: -1 = left, +1 = right -> invert to match Three.js +Y yaw (+1 = left, -1 = right)
+    const phoneYawSteer = -this.externalInput.steer;
+
+    this.state.throttle = Math.max(kbThrottle, this.externalInput.throttle);
+    this.state.brake = Math.max(kbBrake, this.externalInput.brake);
+    this.state.steer = kbSteer !== 0 ? kbSteer : phoneYawSteer;
+    this.state.handbrake =
+      this.pressedCodes.has('Space') ||
+      this.touchControls.handbrake ||
+      this.externalInput.handbrake;
 
     return this.state;
   }

@@ -12,11 +12,17 @@ import {
   Wrench,
   X,
 } from 'lucide';
+import QRCode from 'qrcode';
 import { LOBBY_SCENE_ORDER, type LobbySceneId } from '../core/Camera';
 import type { TouchControlKey } from '../core/Input';
 import { LIGHTING_PRESET_ORDER, type LightingPresetId } from '../core/LightingPresets';
 import type { GraphicsQuality } from '../core/Scene';
 import type { MapConfig } from '../data/maps';
+import {
+  buildControllerUrl,
+  PEER_ID_PREFIX,
+  type PhoneConnectionStatus,
+} from '../systems/PhoneController';
 
 export type ScreenMode = 'title' | 'playing';
 export type LobbyTab = 'home' | 'garage' | 'maps';
@@ -51,6 +57,7 @@ export interface HudCallbacks {
   onTogglePointerLock?: () => void;
   onToggleAdminMode?: () => void;
   onToggleMobileGui?: (enabled: boolean) => void;
+  onTogglePhoneHost?: (enabled: boolean) => void;
   onSelectGraphicsQuality?: (quality: GraphicsQuality) => void;
   onTouchControl?: (control: TouchControlKey, active: boolean) => void;
 }
@@ -76,6 +83,8 @@ export interface HudTelemetry {
   lightingPreset: LightingPresetId;
   autoTimeCycle: boolean;
   mobileGuiEnabled: boolean;
+  phoneHostStatus: PhoneConnectionStatus;
+  phoneRoomCode: string;
   graphicsQuality: GraphicsQuality;
 }
 
@@ -213,6 +222,12 @@ export class HUD {
   private readonly pointerLockBtn: HTMLButtonElement;
   private readonly adminModeBtn: HTMLButtonElement;
   private readonly mobileGuiBtn: HTMLButtonElement;
+  private readonly phoneHostBtn: HTMLButtonElement;
+  private readonly phonePairCardEl: HTMLElement;
+  private readonly phoneStatusBadgeEl: HTMLElement;
+  private readonly phoneRoomCodeEl: HTMLElement;
+  private readonly phonePeerIdEl: HTMLElement;
+  private readonly phoneQrCanvasEl: HTMLCanvasElement;
 
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
@@ -249,6 +264,8 @@ export class HUD {
   private lastLightingPreset: LightingPresetId | null = null;
   private lastAutoTimeCycle: boolean | null = null;
   private lastMobileGui: boolean | null = null;
+  private lastPhoneHostStatus: PhoneConnectionStatus | null = null;
+  private lastPhoneRoomCode = '';
   private lastGraphicsQuality: GraphicsQuality | null = null;
 
   constructor(
@@ -669,7 +686,37 @@ export class HUD {
                 </button>
               </div>
 
-              <div class="fh-row fh-row-static" style="--r:3">
+              <div class="fh-row fh-row-phone" style="--r:3">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title fh-title-with-badge">
+                    <span>PHONE CONTROLLER</span>
+                    <span class="phone-beta-badge">BETA</span>
+                  </span>
+                  <span class="fh-row-desc">ใช้มือถือเป็นพวงมาลัยไร้สายควบคุมเกมบน PC แบบเรียลไทม์ผ่าน WebRTC</span>
+                </div>
+                <div class="phone-row-actions">
+                  <span class="phone-status-pill is-disconnected" data-ui="phone-status">DISCONNECTED</span>
+                  <button type="button" class="settings-toggle-btn" data-ui="settings-phone-host" aria-pressed="false">
+                    PHONE HOST: OFF
+                  </button>
+                </div>
+              </div>
+
+              <div class="fh-phone-card" data-ui="phone-pair-card" hidden>
+                <div class="fh-phone-card-info">
+                  <span class="fh-phone-kicker">SCAN QR OR ENTER ROOM CODE ON MOBILE</span>
+                  <div class="fh-phone-code-row">
+                    <span class="fh-phone-code" data-ui="phone-room-code">----</span>
+                    <span class="fh-phone-peer-id" data-ui="phone-peer-id">${PEER_ID_PREFIX}----</span>
+                  </div>
+                  <p class="fh-phone-hint">เปิดกล้องมือถือสแกน QR Code เพื่อเปิดหน้าจอพวงมาลัยไร้สาย พร้อมหน้าปัดความเร็ว-เกียร์-รอบเครื่องแบบเรียลไทม์</p>
+                </div>
+                <div class="fh-phone-qr-frame">
+                  <canvas class="fh-phone-qr-canvas" data-ui="phone-qr-canvas" width="132" height="132"></canvas>
+                </div>
+              </div>
+
+              <div class="fh-row fh-row-static" style="--r:4">
                 <div class="fh-row-meta">
                   <span class="fh-row-title">Keybindings</span>
                   <span class="fh-row-desc">ปุ่มควบคุมหลักบนคีย์บอร์ด</span>
@@ -809,6 +856,12 @@ export class HUD {
     this.pointerLockBtn = this.query('[data-ui="settings-cursor"]') as HTMLButtonElement;
     this.adminModeBtn = this.query('[data-ui="settings-admin"]') as HTMLButtonElement;
     this.mobileGuiBtn = this.query('[data-ui="settings-mobile"]') as HTMLButtonElement;
+    this.phoneHostBtn = this.query('[data-ui="settings-phone-host"]') as HTMLButtonElement;
+    this.phonePairCardEl = this.query('[data-ui="phone-pair-card"]');
+    this.phoneStatusBadgeEl = this.query('[data-ui="phone-status"]');
+    this.phoneRoomCodeEl = this.query('[data-ui="phone-room-code"]');
+    this.phonePeerIdEl = this.query('[data-ui="phone-peer-id"]');
+    this.phoneQrCanvasEl = this.query('[data-ui="phone-qr-canvas"]') as HTMLCanvasElement;
     this.touchLayerEl = this.query('[data-ui="mobile-controls"]');
 
     this.populateVehicleButtons(vehicles);
@@ -845,6 +898,7 @@ export class HUD {
     this.pointerLockBtn.addEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.addEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.addEventListener('click', this.handleMobileGuiClick);
+    this.phoneHostBtn.addEventListener('click', this.handlePhoneHostClick);
   }
 
   public getLobbyTab(): LobbyTab {
@@ -1055,6 +1109,46 @@ export class HUD {
       this.syncTouchOverlayVisibility();
     }
 
+    if (
+      data.phoneHostStatus !== this.lastPhoneHostStatus ||
+      data.phoneRoomCode !== this.lastPhoneRoomCode
+    ) {
+      const roomChanged = data.phoneRoomCode !== this.lastPhoneRoomCode;
+      this.lastPhoneHostStatus = data.phoneHostStatus;
+      this.lastPhoneRoomCode = data.phoneRoomCode;
+
+      const isHostActive = data.phoneHostStatus !== 'DISCONNECTED';
+      this.phoneHostBtn.textContent = isHostActive ? 'PHONE HOST: ON' : 'PHONE HOST: OFF';
+      this.phoneHostBtn.classList.toggle('is-active', isHostActive);
+      this.phoneHostBtn.setAttribute('aria-pressed', String(isHostActive));
+
+      this.phoneStatusBadgeEl.textContent = data.phoneHostStatus;
+      this.phoneStatusBadgeEl.classList.toggle(
+        'is-disconnected',
+        data.phoneHostStatus === 'DISCONNECTED',
+      );
+      this.phoneStatusBadgeEl.classList.toggle('is-waiting', data.phoneHostStatus === 'WAITING');
+      this.phoneStatusBadgeEl.classList.toggle('is-connected', data.phoneHostStatus === 'CONNECTED');
+
+      this.phonePairCardEl.hidden = !isHostActive;
+      if (isHostActive && data.phoneRoomCode) {
+        this.phoneRoomCodeEl.textContent = data.phoneRoomCode;
+        this.phonePeerIdEl.textContent = `${PEER_ID_PREFIX}${data.phoneRoomCode}`;
+        if (roomChanged) {
+          const url = buildControllerUrl(data.phoneRoomCode);
+          void QRCode.toCanvas(this.phoneQrCanvasEl, url, {
+            width: 132,
+            margin: 1,
+            errorCorrectionLevel: 'M',
+            color: {
+              dark: '#0b0d10',
+              light: '#ffffff',
+            },
+          });
+        }
+      }
+    }
+
     // 6. In-Game Telemetry
     if (data.screenMode !== 'playing') return;
 
@@ -1121,6 +1215,7 @@ export class HUD {
     this.pointerLockBtn.removeEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.removeEventListener('click', this.handleMobileGuiClick);
+    this.phoneHostBtn.removeEventListener('click', this.handlePhoneHostClick);
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
@@ -1522,6 +1617,13 @@ export class HUD {
   private readonly handleMobileGuiClick = (): void => {
     this.mobileGuiBtn.blur();
     this.callbacks.onToggleMobileGui?.(!this.lastMobileGui);
+  };
+
+  private readonly handlePhoneHostClick = (): void => {
+    this.phoneHostBtn.blur();
+    const currentlyActive =
+      this.lastPhoneHostStatus !== null && this.lastPhoneHostStatus !== 'DISCONNECTED';
+    this.callbacks.onTogglePhoneHost?.(!currentlyActive);
   };
 
   private query(selector: string): HTMLElement {
