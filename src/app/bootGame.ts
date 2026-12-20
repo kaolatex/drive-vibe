@@ -355,8 +355,12 @@ export function bootGame(): void {
     }
   });
 
-  // Escape priority: close Expanded Map -> close Settings -> open Settings (when playing & unlocked)
+  // Escape priority: close Update Log -> close Expanded Map -> close Settings -> open Settings (when playing & unlocked)
   input.onEscape(() => {
+    if (hud.isChangelogOpen()) {
+      hud.setChangelogOpen(false);
+      return;
+    }
     if (minimap.isExpanded()) {
       minimap.setExpanded(false);
       return;
@@ -411,6 +415,7 @@ export function bootGame(): void {
       if (
         screenMode !== 'playing' ||
         hud.isSettingsOpen() ||
+        hud.isChangelogOpen() ||
         camera.isAdminMode() ||
         minimap.isExpanded()
       ) {

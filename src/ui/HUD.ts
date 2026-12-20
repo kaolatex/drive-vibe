@@ -17,6 +17,13 @@ import { LOBBY_SCENE_ORDER, type LobbySceneId } from '../core/Camera';
 import type { TouchControlKey } from '../core/Input';
 import { LIGHTING_PRESET_ORDER, type LightingPresetId } from '../core/LightingPresets';
 import type { GraphicsQuality } from '../core/Scene';
+import {
+  CHANGELOG_RELEASES,
+  getLatestChangelogRelease,
+  markChangelogSeen,
+  shouldShowChangelogOnBoot,
+  type ChangelogRelease,
+} from '../data/changelog';
 import type { MapConfig } from '../data/maps';
 import {
   buildControllerUrl,
@@ -153,6 +160,7 @@ export class HUD {
   // Unified Lobby elements
   private readonly lobbyLayerEl: HTMLElement;
   private readonly lobbyVignetteEl: HTMLElement;
+  private readonly lobbyVersionBtn: HTMLButtonElement;
   private readonly lobbyNavButtons = new Map<LobbyTab, HTMLButtonElement>();
   private readonly lobbyViewPanels = new Map<LobbyTab, HTMLElement>();
   private readonly lobbyTopSettingsBtn: HTMLButtonElement;
@@ -232,6 +240,17 @@ export class HUD {
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
 
+  // Update Log / Patch Notes Pop-up elements
+  private readonly changelogBackdropEl: HTMLElement;
+  private readonly changelogCloseBtn: HTMLButtonElement;
+  private readonly changelogAckBtn: HTMLButtonElement;
+  private readonly changelogTabsEl: HTMLElement;
+  private readonly changelogHeadingEl: HTMLElement;
+  private readonly changelogSubEl: HTMLElement;
+  private readonly changelogDateEl: HTMLElement;
+  private readonly changelogListEl: HTMLElement;
+  private readonly changelogTabButtonMap = new Map<string, HTMLButtonElement>();
+
   // Multi-touch Mobile GUI elements & active pointer tracking
   private readonly touchLayerEl: HTMLElement;
   private readonly touchButtonElements: HTMLButtonElement[] = [];
@@ -243,7 +262,9 @@ export class HUD {
   // State caches to minimize per-frame DOM writes
   private activeLobbyTab: LobbyTab = 'home';
   private activeSettingsTab: SettingsTab = 'display';
+  private activeChangelogVersion = getLatestChangelogRelease().version;
   private settingsOpen = false;
+  private changelogOpen = false;
   private lastScreenMode: ScreenMode | null = null;
   private lastLobbyScene: LobbySceneId | null = null;
   private lastSelectedMapId = '';
@@ -293,7 +314,13 @@ export class HUD {
         <header class="lobby-topbar">
           <div class="lobby-brand">
             <span class="lobby-brand-mark">DRIVE VIBE</span>
-            <span class="lobby-version-pill">${APP_VERSION_LABEL}</span>
+            <button
+              type="button"
+              class="lobby-version-pill"
+              data-ui="lobby-version-btn"
+              title="ดู Update Log / Patch Notes"
+              aria-label="Open Update Log for ${APP_VERSION_LABEL}"
+            >${APP_VERSION_LABEL}</button>
           </div>
 
           <nav class="lobby-nav" aria-label="Lobby navigation">
@@ -775,6 +802,46 @@ export class HUD {
           </div>
         </div>
       </div>
+
+      <!-- 5. UPDATE LOG / PATCH NOTES POP-UP (Drive Vibe v0.2 Glass Theme) -->
+      <div class="changelog-backdrop" data-ui="changelog-backdrop" hidden>
+        <div class="changelog-modal" role="dialog" aria-modal="true" aria-label="Drive Vibe Update Log">
+          <header class="changelog-header">
+            <div class="changelog-header-top">
+              <div class="changelog-kicker-row">
+                <span class="changelog-kicker">UPDATE LOG · PATCH NOTES</span>
+                <span class="changelog-date" data-ui="changelog-date">—</span>
+              </div>
+              <button
+                type="button"
+                class="settings-x-btn changelog-x-btn"
+                data-ui="changelog-close"
+                aria-label="Close Update Log (Esc)"
+                title="Close (Esc)"
+              >
+                ${CLOSE_SVG}
+              </button>
+            </div>
+
+            <div class="changelog-version-tabs" data-ui="changelog-tabs" role="tablist" aria-label="Release versions"></div>
+
+            <div class="changelog-title-block">
+              <h2 class="changelog-heading" data-ui="changelog-heading">—</h2>
+              <p class="changelog-subtitle" data-ui="changelog-subtitle">—</p>
+            </div>
+          </header>
+
+          <div class="changelog-body" data-ui="changelog-list"></div>
+
+          <footer class="changelog-footer">
+            <span class="changelog-esc-hint">ESC OR CLICK OUTSIDE TO CLOSE</span>
+            <button type="button" class="lobby-btn lobby-btn-primary changelog-ack-btn" data-ui="changelog-ack">
+              <span>เริ่มลุยเลย</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </footer>
+        </div>
+      </div>
     `;
 
     container.appendChild(this.root);
@@ -782,6 +849,7 @@ export class HUD {
     // Bind Lobby DOM references
     this.lobbyLayerEl = this.query('[data-ui="lobby-screen"]');
     this.lobbyVignetteEl = this.query('[data-ui="lobby-vignette"]');
+    this.lobbyVersionBtn = this.query('[data-ui="lobby-version-btn"]') as HTMLButtonElement;
     for (const tab of ['home', 'garage', 'maps'] as const) {
       this.lobbyNavButtons.set(
         tab,
@@ -862,6 +930,14 @@ export class HUD {
     this.phoneRoomCodeEl = this.query('[data-ui="phone-room-code"]');
     this.phonePeerIdEl = this.query('[data-ui="phone-peer-id"]');
     this.phoneQrCanvasEl = this.query('[data-ui="phone-qr-canvas"]') as HTMLCanvasElement;
+    this.changelogBackdropEl = this.query('[data-ui="changelog-backdrop"]');
+    this.changelogCloseBtn = this.query('[data-ui="changelog-close"]') as HTMLButtonElement;
+    this.changelogAckBtn = this.query('[data-ui="changelog-ack"]') as HTMLButtonElement;
+    this.changelogTabsEl = this.query('[data-ui="changelog-tabs"]');
+    this.changelogHeadingEl = this.query('[data-ui="changelog-heading"]');
+    this.changelogSubEl = this.query('[data-ui="changelog-subtitle"]');
+    this.changelogDateEl = this.query('[data-ui="changelog-date"]');
+    this.changelogListEl = this.query('[data-ui="changelog-list"]');
     this.touchLayerEl = this.query('[data-ui="mobile-controls"]');
 
     this.populateVehicleButtons(vehicles);
@@ -869,12 +945,18 @@ export class HUD {
     this.populateLobbySceneButtons();
     this.populateLightingButtons();
     this.populateGraphicsButtons();
+    this.populateChangelogTabs();
+    this.renderChangelogRelease(this.activeChangelogVersion);
     this.bindTouchButtons();
 
     // Wire Lobby listeners
     for (const [, btn] of this.lobbyNavButtons) {
       btn.addEventListener('click', this.handleLobbyTabClick);
     }
+    this.lobbyVersionBtn.addEventListener('click', this.handleOpenChangelogClick);
+    this.changelogCloseBtn.addEventListener('click', this.handleCloseChangelogClick);
+    this.changelogAckBtn.addEventListener('click', this.handleCloseChangelogClick);
+    this.changelogBackdropEl.addEventListener('click', this.handleChangelogBackdropClick);
     this.lobbyTopSettingsBtn.addEventListener('click', this.handleOpenSettingsClick);
     this.lobbyHomeDriveBtn.addEventListener('click', this.handlePlayClick);
     this.lobbyGarageDriveBtn.addEventListener('click', this.handlePlayClick);
@@ -899,6 +981,11 @@ export class HUD {
     this.adminModeBtn.addEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.addEventListener('click', this.handleMobileGuiClick);
     this.phoneHostBtn.addEventListener('click', this.handlePhoneHostClick);
+
+    // Show Update Log pop-up automatically once per new version (tracked in localStorage)
+    if (shouldShowChangelogOnBoot()) {
+      this.setChangelogOpen(true);
+    }
   }
 
   public getLobbyTab(): LobbyTab {
@@ -949,6 +1036,26 @@ export class HUD {
 
   public isSettingsOpen(): boolean {
     return this.settingsOpen;
+  }
+
+  public isChangelogOpen(): boolean {
+    return this.changelogOpen;
+  }
+
+  public setChangelogOpen(open: boolean): void {
+    if (this.changelogOpen === open) return;
+    this.changelogOpen = open;
+    this.changelogBackdropEl.hidden = !open;
+    if (open) {
+      this.activeChangelogVersion = getLatestChangelogRelease().version;
+      this.renderChangelogRelease(this.activeChangelogVersion);
+      this.changelogBackdropEl.classList.remove('is-open');
+      void this.changelogBackdropEl.offsetWidth;
+      this.changelogBackdropEl.classList.add('is-open');
+    } else {
+      this.changelogBackdropEl.classList.remove('is-open');
+      markChangelogSeen(getLatestChangelogRelease().version);
+    }
   }
 
   public setSettingsOpen(open: boolean): void {
@@ -1190,6 +1297,11 @@ export class HUD {
     for (const [, btn] of this.lobbyNavButtons) {
       btn.removeEventListener('click', this.handleLobbyTabClick);
     }
+    this.lobbyVersionBtn.removeEventListener('click', this.handleOpenChangelogClick);
+    this.changelogCloseBtn.removeEventListener('click', this.handleCloseChangelogClick);
+    this.changelogAckBtn.removeEventListener('click', this.handleCloseChangelogClick);
+    this.changelogBackdropEl.removeEventListener('click', this.handleChangelogBackdropClick);
+    this.changelogTabsEl.removeEventListener('click', this.handleChangelogTabClick);
     this.lobbyTopSettingsBtn.removeEventListener('click', this.handleOpenSettingsClick);
     this.lobbyHomeDriveBtn.removeEventListener('click', this.handlePlayClick);
     this.lobbyGarageDriveBtn.removeEventListener('click', this.handlePlayClick);
@@ -1232,6 +1344,7 @@ export class HUD {
     this.lobbySceneButtonMap.clear();
     this.lightingButtonMap.clear();
     this.graphicsButtonMap.clear();
+    this.changelogTabButtonMap.clear();
     this.touchButtonElements.length = 0;
     this.root.remove();
   }
@@ -1384,6 +1497,53 @@ export class HUD {
       this.graphicsButtonMap.set(opt.id, btn);
     }
     this.graphicsGroupEl.addEventListener('click', this.handleGraphicsClick);
+  }
+
+  private populateChangelogTabs(): void {
+    this.changelogTabsEl.textContent = '';
+    this.changelogTabButtonMap.clear();
+    for (const release of CHANGELOG_RELEASES) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'changelog-ver-tab';
+      btn.dataset.changelogVer = release.version;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', 'false');
+      btn.innerHTML = `<span>${release.version}</span>`;
+      this.changelogTabsEl.appendChild(btn);
+      this.changelogTabButtonMap.set(release.version, btn);
+    }
+    this.changelogTabsEl.addEventListener('click', this.handleChangelogTabClick);
+  }
+
+  private renderChangelogRelease(version: string): void {
+    const release: ChangelogRelease =
+      CHANGELOG_RELEASES.find((r) => r.version === version) ?? getLatestChangelogRelease();
+    this.activeChangelogVersion = release.version;
+
+    for (const [ver, btn] of this.changelogTabButtonMap) {
+      const active = ver === release.version;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+
+    this.changelogHeadingEl.textContent = `${release.version} — ${release.title}`;
+    this.changelogSubEl.textContent = release.subtitle;
+    this.changelogDateEl.textContent = release.date;
+
+    this.changelogListEl.innerHTML = release.items
+      .map(
+        (item, idx) => `
+          <article class="changelog-item" style="--r:${idx}">
+            <span class="changelog-badge is-${item.badge.toLowerCase()}">${item.badge}</span>
+            <div class="changelog-item-copy">
+              <h3 class="changelog-item-title">${item.title}</h3>
+              <p class="changelog-item-desc">${item.description}</p>
+            </div>
+          </article>
+        `,
+      )
+      .join('');
   }
 
   private bindTouchButtons(): void {
@@ -1624,6 +1784,35 @@ export class HUD {
     const currentlyActive =
       this.lastPhoneHostStatus !== null && this.lastPhoneHostStatus !== 'DISCONNECTED';
     this.callbacks.onTogglePhoneHost?.(!currentlyActive);
+  };
+
+  private readonly handleOpenChangelogClick = (): void => {
+    this.lobbyVersionBtn.blur();
+    this.setChangelogOpen(true);
+  };
+
+  private readonly handleCloseChangelogClick = (): void => {
+    this.changelogCloseBtn.blur();
+    this.changelogAckBtn.blur();
+    this.setChangelogOpen(false);
+  };
+
+  private readonly handleChangelogBackdropClick = (event: MouseEvent): void => {
+    if (event.target === this.changelogBackdropEl) {
+      this.setChangelogOpen(false);
+    }
+  };
+
+  private readonly handleChangelogTabClick = (event: MouseEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest<HTMLButtonElement>('[data-changelog-ver]');
+    if (!btn) return;
+    btn.blur();
+    const ver = btn.dataset.changelogVer;
+    if (ver) {
+      this.renderChangelogRelease(ver);
+    }
   };
 
   private query(selector: string): HTMLElement {
