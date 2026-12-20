@@ -83,10 +83,11 @@ body,
 
 .lobby-vignette.is-subtle {
   background: linear-gradient(
-    90deg,
-    rgba(9, 11, 14, 0.14) 0%,
-    rgba(9, 11, 14, 0.04) 55%,
-    rgba(9, 11, 14, 0.56) 100%
+    180deg,
+    rgba(9, 11, 14, 0.24) 0%,
+    rgba(9, 11, 14, 0.0) 32%,
+    rgba(9, 11, 14, 0.0) 70%,
+    rgba(9, 11, 14, 0.42) 100%
   );
 }
 
@@ -216,7 +217,13 @@ body,
   padding-left: 16px;
 }
 
-.lobby-view-garage,
+.lobby-view-garage {
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  padding: 14px 0 8px;
+}
+
 .lobby-view-maps {
   justify-content: flex-end;
 }
@@ -423,17 +430,140 @@ body,
   cursor: not-allowed;
 }
 
-/* Garage Controls & Spec Sheet */
+/* Transparent Split-Edge Garage (Center 3D Vehicle Unobstructed, Scales to 100+ Vehicles) */
+.garage-float-specs {
+  align-self: flex-start;
+  width: min(332px, 86vw);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  background: linear-gradient(135deg, rgba(10, 12, 16, 0.74) 0%, rgba(10, 12, 16, 0.36) 100%);
+  border-left: 3px solid var(--fh-accent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: auto;
+}
+
+.garage-float-specs .panel-subtab.is-disabled {
+  color: rgba(244, 245, 247, 0.62);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.garage-subtabs {
+  width: 100%;
+}
+
+.garage-hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.garage-specs-cat {
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  color: rgba(244, 245, 247, 0.72);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
+}
+
+.garage-specs-name {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: 0.06em;
+  color: #ffffff;
+  text-shadow: 0 4px 16px rgba(0, 0, 0, 0.55);
+}
+
+.garage-specs-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.spec-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.spec-label {
+  font-family: var(--font-display);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: rgba(244, 245, 247, 0.74);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.spec-val {
+  font-family: var(--font-display);
+  font-style: italic;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: #ffffff;
+  white-space: nowrap;
+}
+
+.garage-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.spec-bar-row {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.spec-bar-label {
+  font-family: var(--font-display);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: rgba(244, 245, 247, 0.84);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+}
+
+.spec-bar-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.18);
+  transform: skewX(var(--fh-skew));
+  overflow: hidden;
+}
+
+.spec-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #ffffff 0%, var(--fh-accent) 100%);
+  transition: width 260ms var(--fh-spring);
+}
+
 .garage-orbit-hint {
   position: absolute;
-  left: 16px;
-  bottom: 12px;
-  padding: 7px 12px;
-  background: rgba(11, 13, 16, 0.64);
+  top: 14px;
+  right: 0;
+  padding: 6px 14px;
+  background: rgba(11, 13, 16, 0.52);
   border: 1px solid rgba(255, 255, 255, 0.16);
+  transform: skewX(var(--fh-skew));
+  font-family: var(--font-display);
+  font-style: italic;
   font-size: 10px;
-  letter-spacing: 0.18em;
-  color: rgba(244, 245, 247, 0.78);
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: rgba(244, 245, 247, 0.8);
   backdrop-filter: blur(8px);
 }
 
@@ -441,136 +571,117 @@ body,
   display: none;
 }
 
-.garage-vehicle-list {
+/* Bottom Scalable Horizontal Vehicle Rail + Drive Action */
+.garage-bottom-dock {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 8px;
+  pointer-events: auto;
+}
+
+.garage-vehicle-rail {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 6px 8px 8px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.35) transparent;
+}
+
+.garage-vehicle-rail::-webkit-scrollbar {
+  height: 4px;
+}
+
+.garage-vehicle-rail::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.35);
 }
 
 .garage-vehicle-card {
   appearance: none;
+  flex: 0 0 184px;
+  padding: 11px 16px;
+  background: rgba(12, 14, 18, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #f4f5f7;
+  font-family: var(--font-display);
+  text-align: left;
+  transform: skewX(var(--fh-skew));
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    transform 190ms var(--fh-spring),
+    box-shadow 190ms var(--fh-spring);
+}
+
+.garage-card-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transform: skewX(calc(var(--fh-skew) * -1));
+}
+
+.garage-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 11px 13px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: #f4f5f7;
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  opacity: 0.68;
+}
+
+.garage-card-name {
+  font-style: italic;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
 }
 
 .garage-vehicle-card:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.45);
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.6);
+  transform: skewX(var(--fh-skew)) translateY(-2px);
 }
 
 .garage-vehicle-card.is-active {
   background: #ffffff;
   color: #0b0d10;
   border-color: #ffffff;
+  box-shadow: 5px 4px 0 var(--fh-accent);
+  transform: skewX(var(--fh-skew)) translateY(-3px);
 }
 
-.garage-card-name {
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
+.garage-drive-btn {
+  width: auto;
+  min-width: 176px;
+  flex-shrink: 0;
+  margin-bottom: 8px;
 }
 
-.garage-card-cat {
-  font-size: 9px;
-  letter-spacing: 0.14em;
-  opacity: 0.72;
-}
-
-.garage-specs-box {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  padding: 13px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.garage-specs-head {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.garage-specs-name {
-  font-size: 14px;
-  font-weight: 800;
-  letter-spacing: 0.14em;
-  color: #ffffff;
-}
-
-.garage-specs-cat {
-  font-size: 9px;
-  letter-spacing: 0.18em;
-  color: rgba(244, 245, 247, 0.6);
-}
-
-.garage-specs-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.spec-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.spec-label {
-  font-size: 8px;
-  letter-spacing: 0.2em;
-  color: rgba(244, 245, 247, 0.5);
-}
-
-.spec-val {
-  font-size: 12px;
-  font-weight: 700;
-  letter-spacing: 0.1em;
-  color: #ffffff;
-}
-
-.garage-bars {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.spec-bar-row {
-  display: grid;
-  grid-template-columns: 52px 1fr;
-  align-items: center;
-  gap: 10px;
-}
-
-.spec-bar-label {
-  font-size: 9px;
-  letter-spacing: 0.16em;
-  color: rgba(244, 245, 247, 0.64);
-}
-
-.spec-bar-track {
-  height: 5px;
-  background: rgba(255, 255, 255, 0.14);
-  overflow: hidden;
-}
-
-.spec-bar-fill {
-  height: 100%;
-  background: #ffffff;
-  transition: width 240ms ease;
+@media (max-width: 760px) {
+  .garage-bottom-dock {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+  .garage-drive-btn {
+    width: 100%;
+    margin-bottom: 0;
+  }
+  .garage-orbit-hint {
+    display: none;
+  }
 }
 
 /* Map Selection Panel */

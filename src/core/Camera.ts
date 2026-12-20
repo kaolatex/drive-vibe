@@ -234,10 +234,10 @@ export class Camera {
         }
       }
 
-      const baseDist = (isCompactBike ? 2.85 : 4.75) * this.garageZoomFactor;
+      const baseDist = (isCompactBike ? 3.15 : 5.85) * this.garageZoomFactor;
       const pitch = THREE.MathUtils.clamp(this.garageOrbitPitch, 0.06, 0.92);
       const horiz = Math.cos(pitch) * baseDist;
-      const height = (isCompactBike ? 0.62 : 0.86) + Math.sin(pitch) * baseDist;
+      const height = (isCompactBike ? 0.62 : 0.88) + Math.sin(pitch) * baseDist;
 
       this.desiredPos.set(
         target.position.x + Math.sin(this.garageOrbitYaw) * horiz,
@@ -245,18 +245,11 @@ export class Camera {
         target.position.z + Math.cos(this.garageOrbitYaw) * horiz,
       );
 
-      // Slight lateral offset so the vehicle sits cleanly beside the Garage side panel
-      const toCarX = target.position.x - this.desiredPos.x;
-      const toCarZ = target.position.z - this.desiredPos.z;
-      const toCarLen = Math.hypot(toCarX, toCarZ) || 1;
-      const camRightX = -toCarZ / toCarLen;
-      const camRightZ = toCarX / toCarLen;
-      const lateralShift = isCompactBike ? 0.35 : 0.65;
-
+      // Center the 3D vehicle heroically in the open viewport, slightly raised above the bottom rail
       this.desiredLookAt.set(
-        target.position.x + camRightX * lateralShift,
-        target.position.y + (isCompactBike ? 0.68 : 0.85),
-        target.position.z + camRightZ * lateralShift,
+        target.position.x,
+        target.position.y + (isCompactBike ? 0.52 : 0.42),
+        target.position.z,
       );
       desiredFov = 42;
     } else if (this.lobbyScene === 'roundabout') {

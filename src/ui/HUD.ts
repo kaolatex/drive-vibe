@@ -320,19 +320,11 @@ export class HUD {
           </div>
         </div>
 
-        <!-- TAB 2: GARAGE (LIVE 3D SHOWROOM + SPECS + TUNING COMING SOON) -->
+        <!-- TAB 2: GARAGE (TRANSPARENT SPLIT SHOWROOM — Center 3D Vehicle Unobstructed, Scales to 100+ Vehicles) -->
         <div class="lobby-view lobby-view-garage" data-lobby-view="garage" hidden>
-          <div class="garage-orbit-hint" data-ui="garage-orbit-hint">
-            DRAG TO ROTATE 360° · SCROLL TO ZOOM
-          </div>
-
-          <aside class="lobby-side-panel garage-panel" aria-label="Garage">
-            <div class="panel-header">
-              <span class="panel-eyebrow">3D SHOWROOM</span>
-              <h2 class="panel-title">GARAGE</h2>
-            </div>
-
-            <div class="panel-subtabs" role="tablist">
+          <!-- Top-Left Floating Translucent Spec Overlay (Minimal Text, Zero Heavy Box) -->
+          <aside class="garage-float-specs" aria-label="Selected vehicle specifications">
+            <div class="panel-subtabs garage-subtabs" role="tablist">
               <button type="button" class="panel-subtab is-active" role="tab" aria-selected="true">
                 ${CAR_SVG}
                 <span>VEHICLES</span>
@@ -350,54 +342,59 @@ export class HUD {
               </button>
             </div>
 
-            <div class="garage-vehicle-list" data-ui="garage-vehicle-list" role="group" aria-label="Vehicle selection"></div>
+            <div class="garage-hero-info">
+              <span class="garage-specs-cat" data-ui="garage-spec-cat">—</span>
+              <h2 class="garage-specs-name" data-ui="garage-spec-name">—</h2>
+            </div>
 
-            <div class="garage-specs-box">
-              <div class="garage-specs-head">
-                <span class="garage-specs-name" data-ui="garage-spec-name">—</span>
-                <span class="garage-specs-cat" data-ui="garage-spec-cat">—</span>
+            <div class="garage-specs-strip">
+              <div class="spec-cell">
+                <span class="spec-label">MASS</span>
+                <span class="spec-val" data-ui="garage-spec-mass">—</span>
               </div>
-
-              <div class="garage-specs-grid">
-                <div class="spec-cell">
-                  <span class="spec-label">MASS</span>
-                  <span class="spec-val" data-ui="garage-spec-mass">—</span>
-                </div>
-                <div class="spec-cell">
-                  <span class="spec-label">TORQUE</span>
-                  <span class="spec-val" data-ui="garage-spec-torque">—</span>
-                </div>
-                <div class="spec-cell">
-                  <span class="spec-label">REDLINE</span>
-                  <span class="spec-val" data-ui="garage-spec-redline">—</span>
-                </div>
-                <div class="spec-cell">
-                  <span class="spec-label">DRIVETRAIN</span>
-                  <span class="spec-val" data-ui="garage-spec-drive">—</span>
-                </div>
+              <div class="spec-cell">
+                <span class="spec-label">TORQUE</span>
+                <span class="spec-val" data-ui="garage-spec-torque">—</span>
               </div>
-
-              <div class="garage-bars">
-                <div class="spec-bar-row">
-                  <span class="spec-bar-label">ACCEL</span>
-                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-accel"></div></div>
-                </div>
-                <div class="spec-bar-row">
-                  <span class="spec-bar-label">SPEED</span>
-                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-speed"></div></div>
-                </div>
-                <div class="spec-bar-row">
-                  <span class="spec-bar-label">GRIP</span>
-                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-handling"></div></div>
-                </div>
+              <div class="spec-cell">
+                <span class="spec-label">REDLINE</span>
+                <span class="spec-val" data-ui="garage-spec-redline">—</span>
+              </div>
+              <div class="spec-cell">
+                <span class="spec-label">DRIVE</span>
+                <span class="spec-val" data-ui="garage-spec-drive">—</span>
               </div>
             </div>
 
-            <button type="button" class="lobby-btn lobby-btn-primary" data-ui="lobby-garage-drive">
-              <span>DRIVE THIS VEHICLE</span>
+            <div class="garage-bars">
+              <div class="spec-bar-row">
+                <span class="spec-bar-label">ACCEL</span>
+                <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-accel"></div></div>
+              </div>
+              <div class="spec-bar-row">
+                <span class="spec-bar-label">SPEED</span>
+                <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-speed"></div></div>
+              </div>
+              <div class="spec-bar-row">
+                <span class="spec-bar-label">GRIP</span>
+                <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-handling"></div></div>
+              </div>
+            </div>
+          </aside>
+
+          <!-- Top-Right Subtle Orbit Interaction Hint -->
+          <div class="garage-orbit-hint" data-ui="garage-orbit-hint">
+            DRAG 360° · SCROLL ZOOM
+          </div>
+
+          <!-- Bottom Docked Scalable Horizontal Vehicle Rail + Single Primary CTA -->
+          <div class="garage-bottom-dock">
+            <div class="garage-vehicle-rail" data-ui="garage-vehicle-list" role="group" aria-label="Vehicle selection"></div>
+            <button type="button" class="lobby-btn lobby-btn-primary garage-drive-btn" data-ui="lobby-garage-drive">
+              <span>DRIVE</span>
               <span aria-hidden="true">→</span>
             </button>
-          </aside>
+          </div>
         </div>
 
         <!-- TAB 3: MAP SELECTION (ROADMAP / IN DEVELOPMENT) -->
@@ -1095,15 +1092,20 @@ export class HUD {
     this.garageVehicleButtonMap.clear();
 
     for (const vehicle of vehicles) {
-      // Garage Showroom vehicle card (Single Source of Truth for vehicle switching)
+      // Compact slanted horizontal Garage card (scales cleanly from 3 to 100+ vehicles)
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'garage-vehicle-card';
       card.dataset.vehicleId = vehicle.id;
       card.setAttribute('aria-pressed', 'false');
       card.innerHTML = `
-        <span class="garage-card-name">${vehicle.name}</span>
-        <span class="garage-card-cat">${vehicle.category}</span>
+        <span class="garage-card-inner">
+          <span class="garage-card-top">
+            <span class="garage-card-drive">${vehicle.driveType}</span>
+            <span class="garage-card-gears">${vehicle.gears}G</span>
+          </span>
+          <span class="garage-card-name">${vehicle.name}</span>
+        </span>
       `;
       this.garageVehicleListEl.appendChild(card);
       this.garageVehicleButtonMap.set(vehicle.id, card);
