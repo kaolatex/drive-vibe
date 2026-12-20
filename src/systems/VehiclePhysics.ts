@@ -122,6 +122,13 @@ export class VehiclePhysics {
     this.groundSampler = sampler;
   }
 
+  /** Atomically shifts vehicle coordinates during Floating Origin rebasing without disturbing speed/RPM/gear. */
+  public shiftPosition(dx: number, dy: number, dz: number): void {
+    this.state.position.x += dx;
+    this.state.position.y += dy;
+    this.state.position.z += dz;
+  }
+
   public getState(): Readonly<VehiclePhysicsState> {
     return this.state;
   }

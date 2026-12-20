@@ -1,70 +1,97 @@
 import type * as THREE from 'three';
 
-/**
- * Swiss Alpine Pass palette & technical constants matching the Drive Vibe v0.2 Spec.
- */
-export const ALPINE_PALETTE = {
-  valleyGrass: 0x3b5e3c,
-  meadowWarm: 0x567744,
-  graniteCliff: 0x5a5e63,
-  graniteDark: 0x3d4249,
-  alpineSnow: 0xeaf2f8,
-  alpineFog: 0xb8d4ea,
-  asphaltBase: 0x303338,
-  stoneWall: 0x7c7b77,
-  guardrailSteel: 0xb2b9c2,
-  pineDark: 0x26422c,
-  pineMid: 0x325236,
-  chaletWood: 0x5e3e28,
-  chaletRoof: 0x353230,
+export type AlpineBiome = 'valley' | 'gorge' | 'hairpin' | 'summit';
+
+export const ALPINE_STREAM_CONFIG = {
+  roadWidth: 11.4,
+  chunkLengthMeters: 300,
+  samplesPerChunk: 56,
+  chunksAhead: 6,
+  chunksBehind: 2,
+  floatingOriginRadius: 2000,
+  terrainHalfWidthLeft: 145,
+  terrainHalfWidthRight: 145,
+  terrainCrossSegments: 28,
+  retainingWallDepth: 28,
+  guardrailCurvatureThreshold: 0.0068,
+} as const;
+
+export const ALPINE_TEX_PATHS = {
+  grassDiff: '/textures/alpine/grass_diff.jpg',
+  grassNor: '/textures/alpine/grass_nor.jpg',
+  grassRough: '/textures/alpine/grass_rough.jpg',
+  cliffDiff: '/textures/alpine/cliff_diff.jpg',
+  cliffNor: '/textures/alpine/cliff_nor.jpg',
+  cliffRough: '/textures/alpine/cliff_rough.jpg',
+  snowDiff: '/textures/alpine/snow_diff.jpg',
+  snowNor: '/textures/alpine/snow_nor.jpg',
+  snowRough: '/textures/alpine/snow_rough.jpg',
+  asphaltDiff: '/textures/alpine/asphalt_diff.jpg',
+  asphaltNor: '/textures/alpine/asphalt_nor.jpg',
+  asphaltRough: '/textures/alpine/asphalt_rough.jpg',
 } as const;
 
 export const ALPINE_ASSETS = {
   hdriPath: '/hdri/alpine_day.hdr',
-  pineTreeGlb: '/models/alpine/pine_tree.glb',
   alpineRockGlb: '/models/alpine/alpine_rock.glb',
-  swissChaletGlb: '/models/alpine/swiss_chalet.glb',
-} as const;
-
-export const ALPINE_ROAD_CONFIG = {
-  roadWidth: 11.2,
-  shoulderMargin: 2.2,
-  samples: 920,
-  retainingWallDepth: 26,
-  guardrailCurvatureThreshold: 0.0085,
 } as const;
 
 export interface RoadSample {
-  /** Index in the closed-loop polyline */
-  index: number;
-  /** Arc length in meters from sample 0 */
-  distance: number;
+  /** Global arc length in meters from world start (used for seamless UV & noise continuity) */
+  arcDistance: number;
+  /** Current world-space position (rebased cleanly by Floating Origin) */
   x: number;
   y: number;
   z: number;
-  /** Unit forward tangent (XZ+Y normalized) */
+  /** Unit 3D forward tangent */
   tx: number;
   ty: number;
   tz: number;
-  /** Unit horizontal right vector (pointing outward right of travel) */
+  /** Unit horizontal right vector */
   rx: number;
   rz: number;
   /** Signed curvature in 1/m (+left, -right) */
   curvature: number;
-  /** Heading in Drive Vibe convention (0 faces -Z, positive turns left) */
+  /** Drive Vibe heading (0 = -Z, +turns left) */
   heading: number;
-  /** Longitudinal grade sin/tan approximation */
+  /** Longitudinal grade dy / dh */
   slope: number;
+  /** Active biome at this sample */
+  biome: AlpineBiome;
+  /** Continuous blend weights (0..1) for smooth biome terrain transitions across seams */
+  valleyWeight: number;
+  gorgeWeight: number;
+  hairpinWeight: number;
+  summitWeight: number;
+  /** Which side rises steeply in gorge sections (+1 right cliff, -1 left cliff) */
+  cliffSide: -1 | 1;
+}
+
+export interface ChunkBoundaryState {
+  chunkIndex: number;
+  arcDistance: number;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  curvature: number;
+  slope: number;
+  biome: AlpineBiome;
+  cliffSide: -1 | 1;
+  biomeChunksRemaining: number;
+  /** Absolute world origin shift accumulated so height/noise stay seamless across Floating Origin rebases */
+  worldNoiseOffsetX: number;
+  worldNoiseOffsetZ: number;
 }
 
 export interface GroundSample {
   height: number;
-  /** Unit surface normal pointing upward */
   nx: number;
   ny: number;
   nz: number;
   onRoad: boolean;
   distanceToRoad: number;
+  biome: AlpineBiome;
 }
 
 export interface AlpineLobbyPoses {

@@ -347,13 +347,13 @@ export class Scene {
     this.fog.color.setHex(isAlpineDay ? ALPINE_DAY_FOG_COLOR : preset.fogColor);
     this.fog.density = isAlpineDay ? ALPINE_DAY_FOG_DENSITY : preset.fogDensity;
 
-    this.sunLight.intensity = isAlpineDay ? 1.85 : preset.sunIntensity;
-    this.renderer.toneMappingExposure = isAlpineDay ? 0.94 : preset.exposure;
+    this.sunLight.intensity = isAlpineDay ? 1.8 : preset.sunIntensity;
+    this.renderer.toneMappingExposure = isAlpineDay ? 0.92 : preset.exposure;
 
     if (this.bloomPass) {
       this.bloomPass.strength = isAlpineDay ? 0.14 : preset.bloom.strength;
       this.bloomPass.radius = isAlpineDay ? 0.24 : preset.bloom.radius;
-      this.bloomPass.threshold = isAlpineDay ? 1.65 : preset.bloom.threshold;
+      this.bloomPass.threshold = isAlpineDay ? 1.75 : preset.bloom.threshold;
     }
 
     if (this.gradePass) {
@@ -566,6 +566,7 @@ export class Scene {
 
   private loadAlpineHdri(preset: LightingPreset): void {
     this.alpineHdriInFlight = true;
+    this.rgbeLoader.setDataType(THREE.FloatType);
     fetch(ALPINE_HDRI_PATH)
       .then((res) => {
         const ct = res.headers.get('content-type') ?? '';
@@ -580,6 +581,24 @@ export class Scene {
           hdrTex.dispose();
           return;
         }
+        // Soft-clamp super-bright HDR sun disc pixels so UnrealBloomPass NEVER blows out white
+        const imgData = hdrTex.image?.data as Float32Array | undefined;
+        if (imgData && imgData instanceof Float32Array) {
+          const cap = 2.6;
+          for (let i = 0; i < imgData.length; i += 4) {
+            const r = imgData[i];
+            const g = imgData[i + 1];
+            const b = imgData[i + 2];
+            const mx = Math.max(r, g, b);
+            if (mx > cap) {
+              const s = cap / mx;
+              imgData[i] = r * s;
+              imgData[i + 1] = g * s;
+              imgData[i + 2] = b * s;
+            }
+          }
+          hdrTex.needsUpdate = true;
+        }
         hdrTex.mapping = THREE.EquirectangularReflectionMapping;
         const envTarget = this.pmremGenerator.fromEquirectangular(hdrTex);
         this.alpineHdriCache = { background: hdrTex, envTarget };
@@ -591,7 +610,7 @@ export class Scene {
         this.alpineHdriInFlight = false;
         this.alpineHdriFailed = true;
         console.info(
-          `[Scene] Optional HDRI not found (${ALPINE_HDRI_PATH}) — using crisp procedural Alpine sky fallback.`,
+          `[Scene] Optional HDRI not found (${ALPINE_HDRI_PATH}) — using crisp 4K day sky fallback.`,
         );
       });
   }

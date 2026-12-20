@@ -123,6 +123,13 @@ export class Vehicle {
     this.physics.setGroundSampler(sampler);
   }
 
+  public shiftOrigin(dx: number, dy: number, dz: number): void {
+    this.physics.shiftPosition(dx, dy, dz);
+    this.root.position.x += dx;
+    this.root.position.y += dy;
+    this.root.position.z += dz;
+  }
+
   public getModelStatus(): ModelLoadStatus {
     return this.modelStatus;
   }

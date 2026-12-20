@@ -180,6 +180,25 @@ export class Camera {
     return this.lobbyScene;
   }
 
+  /** Atomically shifts all camera vectors during Floating Origin rebasing with zero visual pop. */
+  public shiftOrigin(dx: number, dy: number, dz: number): void {
+    this.camera.position.x += dx;
+    this.camera.position.y += dy;
+    this.camera.position.z += dz;
+    this.currentLookAt.x += dx;
+    this.currentLookAt.y += dy;
+    this.currentLookAt.z += dz;
+    this.transitionStartPos.x += dx;
+    this.transitionStartPos.y += dy;
+    this.transitionStartPos.z += dz;
+    this.transitionStartLook.x += dx;
+    this.transitionStartLook.y += dy;
+    this.transitionStartLook.z += dz;
+    this.adminPos.x += dx;
+    this.adminPos.y += dy;
+    this.adminPos.z += dz;
+  }
+
   public setLobbyScene(sceneId: LobbySceneId): void {
     if (this.lobbyScene === sceneId) return;
     this.lobbyScene = sceneId;
