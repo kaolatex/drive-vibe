@@ -46,8 +46,13 @@ export class Vehicle {
   private visualRoot: THREE.Object3D | null = null;
   private modelStatus: ModelLoadStatus = 'loading';
   private mappedWheels: MappedWheel[] = [];
+  private headlightMaterials: THREE.MeshStandardMaterial[] = [];
   private taillightMaterials: THREE.MeshStandardMaterial[] = [];
   private currentTaillightIntensity = TAILLIGHT_IDLE_INTENSITY;
+  private environmentNightFactor = 0;
+  private smoothedHeadlightBeam = 0;
+  private readonly headlightSpot: THREE.SpotLight;
+  private readonly headlightTarget: THREE.Object3D;
   private smoothedLeanAngle = 0;
   private disposed = false;
 
@@ -69,6 +74,16 @@ export class Vehicle {
 
     this.bodyGroup = new THREE.Group();
     this.root.add(this.bodyGroup);
+
+    // Lightweight zero-shadow forward headlight cone (auto-activates inside tunnels & during sunset/twilight!)
+    this.headlightSpot = new THREE.SpotLight(0xfff4de, 0, 82, 0.56, 0.65, 1.35);
+    this.headlightSpot.position.set(0, 0.78, -config.model.dimensions.length * 0.44);
+    this.headlightSpot.castShadow = false;
+    this.headlightSpot.visible = false;
+    this.headlightTarget = new THREE.Object3D();
+    this.headlightTarget.position.set(0, -0.55, -28);
+    this.bodyGroup.add(this.headlightSpot, this.headlightTarget);
+    this.headlightSpot.target = this.headlightTarget;
 
     this.physics = new VehiclePhysics(config);
     this.audio = new EngineAudio(config.audio);
@@ -121,6 +136,11 @@ export class Vehicle {
 
   public setGroundSampler(sampler: GroundHeightSampler | null): void {
     this.physics.setGroundSampler(sampler);
+  }
+
+  /** Syncs ambient sunset/twilight factor (0 = bright day, 1 = dusk) for automatic vehicle headlights. */
+  public setEnvironmentNightFactor(factor: number): void {
+    this.environmentNightFactor = THREE.MathUtils.clamp(factor, 0, 1);
   }
 
   public shiftOrigin(dx: number, dy: number, dz: number): void {
@@ -213,6 +233,26 @@ export class Vehicle {
       }
     }
 
+    // Smoothly auto-illuminate headlights inside the 185m mountain tunnel & during sunset/twilight!
+    const desiredBeam = Math.max(this.environmentNightFactor, state.inTunnel ? 0.96 : 0.0);
+    this.smoothedHeadlightBeam = THREE.MathUtils.lerp(
+      this.smoothedHeadlightBeam,
+      desiredBeam,
+      1 - Math.exp(-7.5 * dt),
+    );
+    const beamActive = this.smoothedHeadlightBeam > 0.03;
+    this.headlightSpot.visible = beamActive;
+    if (beamActive) {
+      this.headlightSpot.intensity = this.smoothedHeadlightBeam * 44;
+    }
+    if (this.headlightMaterials.length > 0) {
+      const headEmissive =
+        HEADLIGHT_EMISSIVE_INTENSITY + this.smoothedHeadlightBeam * 3.0;
+      for (const mat of this.headlightMaterials) {
+        mat.emissiveIntensity = headEmissive;
+      }
+    }
+
     // Feed strictly decoupled telemetry to EngineAudio
     this.audioTelemetry.rpm = state.rpm;
     this.audioTelemetry.maxRpm = state.maxRpm;
@@ -226,6 +266,7 @@ export class Vehicle {
 
   public dispose(): void {
     this.disposed = true;
+    this.headlightSpot.dispose();
     this.audio.dispose();
     this.clearCurrentVisual();
   }
@@ -366,13 +407,14 @@ export class Vehicle {
    * selective HDR bloom cleanly.
    */
   private mapModelLights(modelRoot: THREE.Object3D): void {
+    this.headlightMaterials = [];
     this.taillightMaterials = [];
 
     const lights = this.config.lights;
     if (!lights) return;
 
     if (lights.headlights) {
-      this.collectEmissiveMaterials(
+      this.headlightMaterials = this.collectEmissiveMaterials(
         modelRoot,
         lights.headlights,
         0xfff4e0,
@@ -555,6 +597,7 @@ export class Vehicle {
 
     this.visualRoot = null;
     this.mappedWheels = [];
+    this.headlightMaterials = [];
     this.taillightMaterials = [];
   }
 

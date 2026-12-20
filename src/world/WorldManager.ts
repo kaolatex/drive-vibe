@@ -168,6 +168,15 @@ export class WorldManager {
     this.activeAlpineWorld?.applyLightingPreset(preset);
   }
 
+  /** Streams live continuous Dynamic Time-of-Day sun vector, color & twilight lamp glow into the active world. */
+  public syncDynamicAtmosphere(
+    sunDir: import('three').Vector3,
+    sunColorHex: number,
+    nightGlowFactor: number,
+  ): void {
+    this.activeAlpineWorld?.syncDynamicAtmosphere(sunDir, sunColorHex, nightGlowFactor);
+  }
+
   public dispose(): void {
     this.disposed = true;
     this.clearWorld();

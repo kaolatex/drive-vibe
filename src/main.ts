@@ -156,6 +156,7 @@ function bootstrap(): void {
 
     const nextVehicle = new Vehicle(getVehicleConfig(vehicleId));
     nextVehicle.setGroundSampler(worldManager.getGroundSampler());
+    nextVehicle.setEnvironmentNightFactor(scene.getNightGlowFactor());
     nextVehicle.setPose(spawnPos, spawnHeading);
     nextVehicle.setAudioMuted(audioMuted);
     nextVehicle.setAudioMasterVolume(masterVolume);
@@ -168,8 +169,18 @@ function bootstrap(): void {
   };
 
   const setLightingPreset = (presetId: LightingPresetId): void => {
+    scene.setAutoTimeCycle(false);
     const preset = scene.setLightingPreset(presetId);
     worldManager.applyLightingPreset(preset);
+    activeVehicle.setEnvironmentNightFactor(scene.getNightGlowFactor());
+  };
+
+  const setAutoTimeCycle = (enabled: boolean): void => {
+    scene.setAutoTimeCycle(enabled);
+    if (!enabled) {
+      worldManager.applyLightingPreset(scene.getLightingPreset());
+      activeVehicle.setEnvironmentNightFactor(scene.getNightGlowFactor());
+    }
   };
 
   const toggleMute = (): void => {
@@ -263,6 +274,7 @@ function bootstrap(): void {
       camera.setLobbyScene(sceneId);
     },
     onSelectLighting: setLightingPreset,
+    onToggleAutoTimeCycle: setAutoTimeCycle,
     onToggleMute: toggleMute,
     onMasterVolumeChange: setMasterVolume,
     onTogglePointerLock: () => {
@@ -351,6 +363,7 @@ function bootstrap(): void {
     isAdminMode: camera.isAdminMode(),
     adminFlySpeed: camera.getAdminFlySpeed(),
     lightingPreset: scene.getLightingPreset().id,
+    autoTimeCycle: scene.isAutoTimeCycle(),
     mobileGuiEnabled,
     graphicsQuality,
   };
@@ -380,6 +393,17 @@ function bootstrap(): void {
       if (dt > 0.0005 && dt < 0.5) {
         smoothedFps = THREE.MathUtils.lerp(smoothedFps, 1 / dt, 0.12);
       }
+
+      const cycleState = scene.updateTimeCycle(dt);
+      if (cycleState.active) {
+        worldManager.syncDynamicAtmosphere(
+          cycleState.sunDir,
+          cycleState.sunColorHex,
+          cycleState.nightGlowFactor,
+        );
+      }
+      activeVehicle.setEnvironmentNightFactor(cycleState.nightGlowFactor);
+
       activeVehicle.update(dt);
       worldManager.update(dt, camera.camera.position);
 
@@ -426,6 +450,7 @@ function bootstrap(): void {
       hudTelemetry.isAdminMode = isAdmin;
       hudTelemetry.adminFlySpeed = camera.getAdminFlySpeed();
       hudTelemetry.lightingPreset = scene.getLightingPreset().id;
+      hudTelemetry.autoTimeCycle = scene.isAutoTimeCycle();
       hudTelemetry.mobileGuiEnabled = mobileGuiEnabled;
       hudTelemetry.graphicsQuality = graphicsQuality;
       hud.update(hudTelemetry);
@@ -465,6 +490,7 @@ function bootstrap(): void {
         setAerialCamera: (x: number, y: number, z: number, yaw: number, pitch: number) => void;
         exitAerialCamera: () => void;
         setLighting: (presetId: LightingPresetId) => void;
+        setAutoTimeCycle: (enabled: boolean) => void;
         getStats: () => {
           fps: number;
           calls: number;
@@ -508,6 +534,9 @@ function bootstrap(): void {
     },
     setLighting: (presetId: LightingPresetId) => {
       setLightingPreset(presetId);
+    },
+    setAutoTimeCycle: (enabled: boolean) => {
+      setAutoTimeCycle(enabled);
     },
     getStats: () => {
       const phys = activeVehicle.getPhysicsState();

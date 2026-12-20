@@ -2,17 +2,25 @@ import * as THREE from 'three';
 import type { InputState } from '../core/Input';
 import type { VehicleConfig } from '../data/vehicles/types';
 
+export type SurfaceMaterialKind = 'asphalt' | 'gravel' | 'grass';
+
 export interface GroundSurfaceSample {
   height: number;
   nx: number;
   ny: number;
   nz: number;
+  surface?: SurfaceMaterialKind;
+  inTunnel?: boolean;
+  onBridge?: boolean;
   signedLateral?: number;
   roadX?: number;
   roadZ?: number;
   roadRx?: number;
   roadRz?: number;
   maxSafeLateral?: number;
+  boundaryPushX?: number;
+  boundaryPushZ?: number;
+  boundaryPenetration?: number;
 }
 
 export type GroundHeightSampler = (
@@ -66,6 +74,10 @@ export interface VehiclePhysicsState {
   roadPitchAngle: number;
   /** Road terrain roll angle in radians (+lean left) */
   roadRollAngle: number;
+  /** Active driving surface under tires ('asphalt' | 'gravel' | 'grass') */
+  surface: SurfaceMaterialKind;
+  /** True while driving inside an enclosed mountain tunnel (auto-activates headlights) */
+  inTunnel: boolean;
 }
 
 const GRAVITY = 9.81;
@@ -120,6 +132,8 @@ export class VehiclePhysics {
       rollAngle: 0,
       roadPitchAngle: 0,
       roadRollAngle: 0,
+      surface: 'asphalt',
+      inTunnel: false,
     };
   }
 
@@ -173,6 +187,8 @@ export class VehiclePhysics {
     if (this.groundSampler) {
       const g = this.groundSampler(position.x, position.z, position.y);
       this.state.position.y = g.height;
+      this.state.surface = g.surface ?? 'asphalt';
+      this.state.inTunnel = Boolean(g.inTunnel);
       const sinH = Math.sin(heading);
       const cosH = Math.cos(heading);
       const fwdX = -sinH;
@@ -186,6 +202,8 @@ export class VehiclePhysics {
     } else {
       this.state.roadPitchAngle = 0;
       this.state.roadRollAngle = 0;
+      this.state.surface = 'asphalt';
+      this.state.inTunnel = false;
     }
     this.smoothedSteerInput = 0;
     this.shiftCutTimer = 0;
@@ -316,14 +334,20 @@ export class VehiclePhysics {
       revLimiterCut = Math.sin(this.revLimiterPhase) > 0 ? 1 : 0.15;
     }
 
-    // 5. Longitudinal Forces (Engine Drive, Engine Braking, Service Brake, Handbrake, Drag)
+    // 5. Longitudinal Forces (Engine Drive, Engine Braking, Service Brake, Handbrake, Surface Drag)
+    const activeSurface = this.state.surface;
+    const surfaceGripMult =
+      activeSurface === 'grass' ? 0.78 : activeSurface === 'gravel' ? 0.88 : 1.0;
+    const surfaceRollingMult =
+      activeSurface === 'grass' ? 2.45 : activeSurface === 'gravel' ? 1.68 : 1.0;
+
     const torqueMult = this.sampleTorqueCurve(this.state.rpm);
     const effectiveThrottle = this.shiftCutTimer > 0 ? 0 : engineThrottle * revLimiterCut;
     const engineTorque = phys.maxTorque * torqueMult * effectiveThrottle;
 
     const totalRatio = updatedRatio * phys.finalDrive;
     const rawDriveForce = (engineTorque * totalRatio * DRIVETRAIN_EFFICIENCY) / wheelRadius;
-    const maxLongitudinalTraction = phys.grip * phys.mass * GRAVITY * 1.15;
+    const maxLongitudinalTraction = phys.grip * surfaceGripMult * phys.mass * GRAVITY * 1.15;
     const driveSign = this.state.gear === -1 ? -1 : 1;
     let longitudinalForce = Math.min(rawDriveForce, maxLongitudinalTraction) * driveSign;
 
@@ -346,9 +370,9 @@ export class VehiclePhysics {
       longitudinalForce -= Math.sign(forwardSpeed) * phys.brakeForce * 0.42;
     }
 
-    // Aerodynamic drag, rolling resistance & mild road slope gravity component
+    // Aerodynamic drag, surface-adjusted rolling resistance & mild road slope gravity component
     const aeroDrag = 0.5 * AIR_DENSITY * phys.dragCoeff * FRONTAL_AREA_ESTIMATE * forwardSpeed * Math.abs(forwardSpeed);
-    const rollingDrag = phys.rollingResistance * phys.mass * GRAVITY * Math.sign(forwardSpeed);
+    const rollingDrag = phys.rollingResistance * surfaceRollingMult * phys.mass * GRAVITY * Math.sign(forwardSpeed);
     if (Math.abs(forwardSpeed) > 0.05) {
       longitudinalForce -= aeroDrag + rollingDrag;
     }
@@ -399,7 +423,7 @@ export class VehiclePhysics {
       Math.abs(this.smoothedSteerInput) > 0.35 &&
       forwardSpeed > 9.5;
 
-    let effectiveGrip = phys.grip;
+    let effectiveGrip = phys.grip * surfaceGripMult;
     if (input.handbrake) {
       effectiveGrip *= 1 - phys.driftSlipFactor;
     } else if (isPowerSliding) {
@@ -532,6 +556,37 @@ export class VehiclePhysics {
         );
       }
 
+      // Open-World Shoreline & Steep Outer Mountain Foot Perimeter Deflector
+      if (
+        ground.boundaryPenetration !== undefined &&
+        ground.boundaryPenetration > 0 &&
+        ground.boundaryPushX !== undefined &&
+        ground.boundaryPushZ !== undefined
+      ) {
+        const px = ground.boundaryPushX;
+        const pz = ground.boundaryPushZ;
+        const pen = Math.min(ground.boundaryPenetration, 4.5);
+        this.state.position.x += px * pen;
+        this.state.position.z += pz * pen;
+
+        const vInto = -(this.state.velocity.x * px + this.state.velocity.z * pz);
+        if (vInto > 0) {
+          this.state.velocity.x += px * vInto * 1.08;
+          this.state.velocity.z += pz * vInto * 1.08;
+          forwardSpeed = this.state.velocity.x * newForwardX + this.state.velocity.z * newForwardZ;
+          lateralSpeed = this.state.velocity.x * newRightX + this.state.velocity.z * newRightZ;
+        }
+
+        ground = this.groundSampler(
+          this.state.position.x,
+          this.state.position.z,
+          this.state.position.y,
+        );
+      }
+
+      this.state.surface = ground.surface ?? 'asphalt';
+      this.state.inTunnel = Boolean(ground.inTunnel);
+
       const yAlpha = 1 - Math.exp(-32 * dt);
       this.state.position.y = THREE.MathUtils.lerp(this.state.position.y, ground.height, yAlpha);
 
@@ -554,6 +609,8 @@ export class VehiclePhysics {
       this.state.position.y = 0;
       this.state.roadPitchAngle = 0;
       this.state.roadRollAngle = 0;
+      this.state.surface = 'asphalt';
+      this.state.inTunnel = false;
     }
 
     // 9. Derived Telemetry & Visual Chassis Pitch/Roll

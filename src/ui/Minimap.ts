@@ -26,26 +26,29 @@ export interface MinimapCallbacks {
 }
 
 const COMPACT_SIZE = 196;
-const COMPACT_VIEW_RADIUS_METERS = 560;
-const CACHE_LONG_SIDE_PX = 1400;
+const COMPACT_VIEW_RADIUS_METERS = 460;
+const CACHE_LONG_SIDE_PX = 1500;
 const ROAD_SNAP_MAX_DIST = 180;
 
-const ROAD_STYLE: Record<string, { color: string; width: number; order: number }> = {
-  service: { color: 'rgba(255, 255, 255, 0.14)', width: 0.9, order: 0 },
+const ROAD_STYLE: Record<string, { color: string; width: number; order: number; dash?: readonly number[]; casing?: string }> = {
+  pulloff: { color: 'rgba(235, 222, 194, 0.48)', width: 5.0, order: 0 },
+  service: { color: 'rgba(255, 255, 255, 0.18)', width: 1.0, order: 1 },
   living_street: { color: 'rgba(255, 255, 255, 0.18)', width: 1.0, order: 1 },
-  residential: { color: 'rgba(255, 255, 255, 0.22)', width: 1.15, order: 2 },
-  road: { color: 'rgba(255, 255, 255, 0.22)', width: 1.15, order: 2 },
-  unclassified: { color: 'rgba(255, 255, 255, 0.28)', width: 1.35, order: 3 },
-  tertiary_link: { color: 'rgba(255, 255, 255, 0.36)', width: 1.5, order: 4 },
-  tertiary: { color: 'rgba(255, 255, 255, 0.44)', width: 1.85, order: 5 },
-  secondary_link: { color: 'rgba(255, 255, 255, 0.62)', width: 2.0, order: 6 },
-  secondary: { color: 'rgba(255, 255, 255, 0.78)', width: 2.5, order: 7 },
-  primary_link: { color: 'rgba(255, 255, 255, 0.8)', width: 2.4, order: 8 },
-  primary: { color: '#ffffff', width: 3.1, order: 9 },
-  trunk_link: { color: '#ffffff', width: 2.6, order: 9 },
-  trunk: { color: '#ffffff', width: 3.5, order: 10 },
-  motorway_link: { color: '#ffffff', width: 2.6, order: 10 },
-  motorway: { color: '#ffffff', width: 3.6, order: 11 },
+  residential: { color: 'rgba(255, 255, 255, 0.24)', width: 1.2, order: 2 },
+  road: { color: 'rgba(255, 255, 255, 0.24)', width: 1.2, order: 2 },
+  unclassified: { color: 'rgba(255, 255, 255, 0.3)', width: 1.4, order: 3 },
+  tertiary_link: { color: 'rgba(255, 255, 255, 0.38)', width: 1.5, order: 4 },
+  tertiary: { color: 'rgba(255, 255, 255, 0.48)', width: 1.9, order: 5 },
+  secondary_link: { color: 'rgba(255, 255, 255, 0.68)', width: 2.2, order: 6 },
+  secondary: { color: 'rgba(230, 238, 248, 0.86)', width: 2.8, order: 7 },
+  primary_link: { color: 'rgba(245, 250, 255, 0.9)', width: 2.8, order: 8 },
+  primary: { color: '#ffffff', width: 3.2, order: 9 },
+  trunk_link: { color: '#ffffff', width: 2.8, order: 9 },
+  trunk: { color: '#ffffff', width: 3.4, order: 10 },
+  motorway_link: { color: '#ffffff', width: 2.8, order: 10 },
+  motorway: { color: '#ffffff', width: 3.8, order: 11 },
+  bridge: { color: '#ffffff', width: 4.0, order: 12, casing: '#64dcff' },
+  tunnel: { color: '#86e5ff', width: 3.2, order: 13, dash: [6, 5], casing: 'rgba(134, 229, 255, 0.24)' },
 };
 
 /**
@@ -322,14 +325,68 @@ export class Minimap {
     for (const road of sortedRoads) {
       if (road.points.length < 2) continue;
       const style = ROAD_STYLE[road.type] ?? ROAD_STYLE.residential;
+
+      const tracePath = (): void => {
+        ctx.beginPath();
+        ctx.moveTo(toX(road.points[0][0]), toY(road.points[0][1]));
+        for (let i = 1; i < road.points.length; i++) {
+          ctx.lineTo(toX(road.points[i][0]), toY(road.points[i][1]));
+        }
+      };
+
+      // Optional bridge parapet casing or tunnel bore glow casing
+      if (style.casing) {
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.lineCap = road.type === 'bridge' ? 'butt' : 'round';
+        ctx.strokeStyle = style.casing;
+        ctx.lineWidth = style.width + (road.type === 'bridge' ? 2.8 : 3.4);
+        tracePath();
+        ctx.stroke();
+
+        if (road.type === 'bridge') {
+          ctx.strokeStyle = '#090d14';
+          ctx.lineWidth = style.width + 0.9;
+          tracePath();
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      ctx.save();
+      ctx.setLineDash(style.dash ? [...style.dash] : []);
       ctx.strokeStyle = style.color;
       ctx.lineWidth = style.width;
-      ctx.beginPath();
-      ctx.moveTo(toX(road.points[0][0]), toY(road.points[0][1]));
-      for (let i = 1; i < road.points.length; i++) {
-        ctx.lineTo(toX(road.points[i][0]), toY(road.points[i][1]));
-      }
+      tracePath();
       ctx.stroke();
+
+      // Draw crisp portal tick marks & micro-labels for Tunnels & Bridges
+      if (road.type === 'tunnel' || road.type === 'bridge') {
+        ctx.setLineDash([]);
+        const p0 = road.points[0];
+        const p1 = road.points[road.points.length - 1];
+        const mx = (toX(p0[0]) + toX(p1[0])) * 0.5;
+        const my = (toY(p0[1]) + toY(p1[1])) * 0.5;
+
+        if (road.type === 'tunnel') {
+          for (const pt of [p0, p1]) {
+            const px = toX(pt[0]);
+            const py = toY(pt[1]);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.8;
+            ctx.beginPath();
+            ctx.moveTo(px, py - 5);
+            ctx.lineTo(px, py + 5);
+            ctx.stroke();
+          }
+        }
+
+        ctx.font = '700 10px "Segoe UI", Arial, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = road.type === 'tunnel' ? '#9beaff' : '#d8f4ff';
+        ctx.fillText(road.type === 'tunnel' ? 'TUNNEL' : 'BRIDGE', mx, my - 9);
+      }
+      ctx.restore();
     }
 
     this.cacheCanvas = canvas;

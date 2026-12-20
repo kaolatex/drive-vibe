@@ -27,8 +27,8 @@ export const MAP_CATALOG: readonly MapConfig[] = [
     status: 'live',
     statusLabel: 'LIVE',
     description:
-      'หุบเขาแอลป์ปิดล้อม 360° สไตล์ Lauterbrunnen & Oeschinensee ถนน Grand Scenic Loop ยาว 5.6 กม. เลียบทะเลสาบสีฟ้าเทอร์ควอยซ์ หมู่บ้านไม้ชาเลต์ ป่าสนทึบ และโค้งหักศอกไต่หน้าผาหินสู่ยอดเขาหิมะ',
-    highlights: ['TURQUOISE LAKE', 'CHALET VILLAGE', 'HAIRPIN CLIFFS', '5.6KM LOOP'],
+      'Open World Scenic Road Network ความยาวกว่า 14 กม. ในหุบเขาแอลป์ปิดล้อม 360° สไตล์ Lauterbrunnen & Oeschinensee เชื่อมต่อ 4 เส้นทางหลัก สะพานโค้งข้ามแม่น้ำธารน้ำแข็ง อุโมงค์เจาะภูเขา 185m หมู่บ้านไม้ชาเลต์ และลานจอดชมวิว 3 จุด',
+    highlights: ['14KM OPEN WORLD', 'SUMMIT TUNNEL', 'GLACIER BRIDGE', 'CHALET VILLAGE'],
     playable: true,
   },
   {

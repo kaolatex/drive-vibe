@@ -1,10 +1,15 @@
 import * as THREE from 'three';
+import { SUMMIT_TUNNEL_SPEC } from './AlpineValleyLayout';
 import { fbm2D } from './noise';
 import { ALPINE_TEX_PATHS, ALPINE_VALLEY_CONFIG } from './types';
 
 export interface AlpineMaterialBundle {
   terrainMat: THREE.MeshStandardMaterial;
   roadMat: THREE.MeshStandardMaterial;
+  junctionApronMat: THREE.MeshStandardMaterial;
+  pullOffGravelMat: THREE.MeshStandardMaterial;
+  tunnelWallMat: THREE.MeshStandardMaterial;
+  tunnelLightMat: THREE.MeshStandardMaterial;
   wallMat: THREE.MeshStandardMaterial;
   railMat: THREE.MeshStandardMaterial;
   postMat: THREE.MeshStandardMaterial;
@@ -792,6 +797,24 @@ function createOnBeforeCompileTerrainMaterial(textures: {
         /* glsl */ `
         vec3 wn = normalize(vAlpineWorldNormal);
         vec3 wp = vAlpineWorldPos;
+
+        // Pixel-perfect Horseshoe Tunnel Bore & Portal Approach Cutout (185m Summit Tunnel at z = -850, x in [-93, +92]):
+        // Clips overhanging cliff triangles inside the concrete archway & 11.5m portal approach cell while keeping roadbed & 260m peak solid!
+        if (wp.x > ${(SUMMIT_TUNNEL_SPEC.xMin - 11.5).toFixed(1)} && wp.x < ${(SUMMIT_TUNNEL_SPEC.xMax + 11.5).toFixed(1)}) {
+          float tunDz = abs(wp.z - (${SUMMIT_TUNNEL_SPEC.zCenter.toFixed(1)}));
+          if (tunDz < ${(SUMMIT_TUNNEL_SPEC.halfWidth - 0.12).toFixed(2)}) {
+            float tunU = clamp((wp.x - (${SUMMIT_TUNNEL_SPEC.xMin.toFixed(1)})) / ${SUMMIT_TUNNEL_SPEC.lengthMeters.toFixed(1)}, 0.0, 1.0);
+            float tunFloorY = mix(${SUMMIT_TUNNEL_SPEC.westPortalY.toFixed(2)}, ${SUMMIT_TUNNEL_SPEC.eastPortalY.toFixed(2)}, tunU);
+            float springY = tunFloorY + 3.4;
+            bool inLower = wp.y > tunFloorY + 0.05 && wp.y <= springY;
+            float archDy = max(0.0, wp.y - springY);
+            bool inArch = wp.y > springY && (tunDz * tunDz + archDy * archDy) < ${(Math.pow(SUMMIT_TUNNEL_SPEC.halfWidth - 0.12, 2)).toFixed(2)};
+            if (inLower || inArch) {
+              discard;
+            }
+          }
+        }
+
         vec3 triW = pow(abs(wn), vec3(4.2));
         triW /= (triW.x + triW.y + triW.z + 1e-5);
 
@@ -900,7 +923,7 @@ function createOnBeforeCompileTerrainMaterial(textures: {
       );
   };
 
-  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v2';
+  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v3-openworld';
   return mat;
 }
 
@@ -964,8 +987,34 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     pebbleRough,
   });
 
-  // 2K Asphalt Road Material
+  // 2K Asphalt Road Material + Unmarked Flared Junction Apron Material (polygonOffset eliminates Z-fighting!)
+  const createUnmarkedAsphaltCanvas = (
+    baseImage: HTMLImageElement | null,
+    aniso: number,
+  ): THREE.CanvasTexture => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 512;
+    const ctx = canvas.getContext('2d')!;
+    if (baseImage) {
+      ctx.drawImage(baseImage, 0, 0, 512, 512);
+      ctx.fillStyle = 'rgba(20, 23, 28, 0.18)';
+      ctx.fillRect(0, 0, 512, 512);
+    } else {
+      ctx.fillStyle = '#34383f';
+      ctx.fillRect(0, 0, 512, 512);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = Math.min(8, aniso);
+    return tex;
+  };
+
   let roadDiffuseTex = createRoadMarkingsCanvas(null, maxAnisotropy);
+  let apronDiffuseTex = createUnmarkedAsphaltCanvas(null, maxAnisotropy);
+
   const roadMat = new THREE.MeshStandardMaterial({
     map: roadDiffuseTex,
     normalMap: asphaltNor,
@@ -976,6 +1025,19 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     envMapIntensity: 0.65,
   });
 
+  const junctionApronMat = new THREE.MeshStandardMaterial({
+    map: apronDiffuseTex,
+    normalMap: asphaltNor,
+    normalScale: new THREE.Vector2(0.95, 0.95),
+    roughnessMap: asphaltRough,
+    roughness: 0.91,
+    metalness: 0.04,
+    envMapIntensity: 0.62,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 2,
+  });
+
   const asphaltImg = new Image();
   asphaltImg.crossOrigin = 'anonymous';
   asphaltImg.onload = () => {
@@ -984,8 +1046,78 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     roadMat.needsUpdate = true;
     roadDiffuseTex.dispose();
     roadDiffuseTex = nextTex;
+
+    const nextApron = createUnmarkedAsphaltCanvas(asphaltImg, maxAnisotropy);
+    junctionApronMat.map = nextApron;
+    junctionApronMat.needsUpdate = true;
+    apronDiffuseTex.dispose();
+    apronDiffuseTex = nextApron;
   };
   asphaltImg.src = ALPINE_TEX_PATHS.asphaltDiff;
+
+  // Scenic Gravel Overlook Pull-off Pad Material (2K Poly Haven Pebble / Crushed Alpine Gravel)
+  const pullOffGravelMat = new THREE.MeshStandardMaterial({
+    map: pebbleDiff,
+    normalMap: pebbleNor,
+    normalScale: new THREE.Vector2(1.35, 1.35),
+    roughnessMap: pebbleRough,
+    roughness: 0.94,
+    metalness: 0.01,
+    color: 0xb4afa4,
+    envMapIntensity: 0.32,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+
+  // 185m Summit Mountain Tunnel Ribbed Concrete Liner & Warm Sodium-Amber Ceiling Light Materials
+  const tunnelCanvas = document.createElement('canvas');
+  tunnelCanvas.width = 512;
+  tunnelCanvas.height = 512;
+  const tCtx = tunnelCanvas.getContext('2d')!;
+  tCtx.fillStyle = '#4e5258';
+  tCtx.fillRect(0, 0, 512, 512);
+  // Concrete expansion joints & safety wall reflector band
+  for (let y = 0; y < 512; y += 64) {
+    tCtx.fillStyle = 'rgba(26, 28, 32, 0.42)';
+    tCtx.fillRect(0, y, 512, 4);
+  }
+  for (let x = 0; x < 512; x += 128) {
+    tCtx.fillStyle = 'rgba(30, 32, 36, 0.32)';
+    tCtx.fillRect(x, 0, 3, 512);
+  }
+  // White/red Swiss tunnel wall safety guidance stripe along lower wall
+  tCtx.fillStyle = '#e6e9ee';
+  tCtx.fillRect(0, 412, 512, 22);
+  tCtx.fillStyle = '#d4322c';
+  for (let x = 0; x < 512; x += 64) {
+    tCtx.fillRect(x, 416, 28, 14);
+  }
+  const tunnelConcreteTex = new THREE.CanvasTexture(tunnelCanvas);
+  tunnelConcreteTex.wrapS = THREE.RepeatWrapping;
+  tunnelConcreteTex.wrapT = THREE.RepeatWrapping;
+  tunnelConcreteTex.colorSpace = THREE.SRGBColorSpace;
+
+  const tunnelWallMat = new THREE.MeshStandardMaterial({
+    map: tunnelConcreteTex,
+    normalMap: cliffNor,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 0.84,
+    metalness: 0.06,
+    emissive: 0x3b220d,
+    emissiveIntensity: 0.52,
+    envMapIntensity: 0.25,
+    side: THREE.DoubleSide,
+  });
+
+  const tunnelLightMat = new THREE.MeshStandardMaterial({
+    color: 0xffb35c,
+    emissive: 0xff9228,
+    emissiveIntensity: 3.4,
+    roughness: 0.2,
+    metalness: 0.05,
+    toneMapped: false,
+  });
 
   // Selective Cliff Stone Retaining Wall Material
   const wallMat = new THREE.MeshStandardMaterial({
@@ -1115,6 +1247,11 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   disposables.push(
     terrainMat,
     roadMat,
+    junctionApronMat,
+    pullOffGravelMat,
+    tunnelConcreteTex,
+    tunnelWallMat,
+    tunnelLightMat,
     wallMat,
     railMat,
     postMat,
@@ -1147,6 +1284,10 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   return {
     terrainMat,
     roadMat,
+    junctionApronMat,
+    pullOffGravelMat,
+    tunnelWallMat,
+    tunnelLightMat,
     wallMat,
     railMat,
     postMat,
@@ -1173,6 +1314,7 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     },
     dispose: () => {
       roadDiffuseTex.dispose();
+      apronDiffuseTex.dispose();
       for (const d of disposables) {
         d.dispose();
       }

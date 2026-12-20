@@ -45,6 +45,7 @@ export interface HudCallbacks {
   onSelectMap?: (mapId: string) => void;
   onSelectLobbyScene?: (scene: LobbySceneId) => void;
   onSelectLighting?: (preset: LightingPresetId) => void;
+  onToggleAutoTimeCycle?: (enabled: boolean) => void;
   onToggleMute?: () => void;
   onMasterVolumeChange?: (volume: number) => void;
   onTogglePointerLock?: () => void;
@@ -73,6 +74,7 @@ export interface HudTelemetry {
   isAdminMode: boolean;
   adminFlySpeed: number;
   lightingPreset: LightingPresetId;
+  autoTimeCycle: boolean;
   mobileGuiEnabled: boolean;
   graphicsQuality: GraphicsQuality;
 }
@@ -203,6 +205,7 @@ export class HUD {
   private readonly settingsSessionInGameEl: HTMLElement;
   private readonly settingsSessionLobbyEl: HTMLElement;
   private readonly lightingGroupEl: HTMLElement;
+  private readonly timeCycleBtn: HTMLButtonElement;
   private readonly graphicsGroupEl: HTMLElement;
   private readonly muteToggleBtn: HTMLButtonElement;
   private readonly volumeSliderEl: HTMLInputElement;
@@ -244,6 +247,7 @@ export class HUD {
   private lastAdminMode: boolean | null = null;
   private lastAdminSpeed = -1;
   private lastLightingPreset: LightingPresetId | null = null;
+  private lastAutoTimeCycle: boolean | null = null;
   private lastMobileGui: boolean | null = null;
   private lastGraphicsQuality: GraphicsQuality | null = null;
 
@@ -583,6 +587,16 @@ export class HUD {
 
               <div class="fh-row" style="--r:1">
                 <div class="fh-row-meta">
+                  <span class="fh-row-title">Auto Time Cycle</span>
+                  <span class="fh-row-desc">ไหลเปลี่ยนบรรยากาศแสง เช้า · กลางวัน · พระอาทิตย์ตก อัตโนมัติขณะขับกินลม</span>
+                </div>
+                <button type="button" class="settings-toggle-btn" data-ui="settings-time-cycle" aria-pressed="false">
+                  AUTO TIME: OFF
+                </button>
+              </div>
+
+              <div class="fh-row" style="--r:2">
+                <div class="fh-row-meta">
                   <span class="fh-row-title">Graphics Quality</span>
                   <span class="fh-row-desc">ปรับคุณภาพเงา MSAA และ Bloom เพื่อคุมเฟรมเรต</span>
                 </div>
@@ -787,6 +801,7 @@ export class HUD {
       this.settingsTabPanels.set(tab, this.query(`[data-settings-panel="${tab}"]`));
     }
     this.lightingGroupEl = this.query('[data-ui="settings-lighting"]');
+    this.timeCycleBtn = this.query('[data-ui="settings-time-cycle"]') as HTMLButtonElement;
     this.graphicsGroupEl = this.query('[data-ui="settings-graphics"]');
     this.muteToggleBtn = this.query('[data-ui="settings-mute"]') as HTMLButtonElement;
     this.volumeSliderEl = this.query('[data-ui="volume-slider"]') as HTMLInputElement;
@@ -825,6 +840,7 @@ export class HUD {
     this.settingsGarageBtn.addEventListener('click', this.handleOpenGarageFromSettings);
     this.backToTitleBtn.addEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.addEventListener('click', this.handleMuteClick);
+    this.timeCycleBtn.addEventListener('click', this.handleTimeCycleClick);
     this.volumeSliderEl.addEventListener('input', this.handleVolumeInput);
     this.pointerLockBtn.addEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.addEventListener('click', this.handleAdminClick);
@@ -965,13 +981,20 @@ export class HUD {
     }
 
     // 5. Settings Modal state sync
-    if (data.lightingPreset !== this.lastLightingPreset) {
+    if (
+      data.lightingPreset !== this.lastLightingPreset ||
+      data.autoTimeCycle !== this.lastAutoTimeCycle
+    ) {
       this.lastLightingPreset = data.lightingPreset;
+      this.lastAutoTimeCycle = data.autoTimeCycle;
       for (const [id, btn] of this.lightingButtonMap) {
-        const active = id === data.lightingPreset;
+        const active = !data.autoTimeCycle && id === data.lightingPreset;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this.timeCycleBtn.textContent = data.autoTimeCycle ? 'AUTO TIME: ON' : 'AUTO TIME: OFF';
+      this.timeCycleBtn.classList.toggle('is-active', data.autoTimeCycle);
+      this.timeCycleBtn.setAttribute('aria-pressed', String(data.autoTimeCycle));
     }
 
     if (data.graphicsQuality !== this.lastGraphicsQuality) {
@@ -1093,6 +1116,7 @@ export class HUD {
     this.settingsGarageBtn.removeEventListener('click', this.handleOpenGarageFromSettings);
     this.backToTitleBtn.removeEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.removeEventListener('click', this.handleMuteClick);
+    this.timeCycleBtn.removeEventListener('click', this.handleTimeCycleClick);
     this.volumeSliderEl.removeEventListener('input', this.handleVolumeInput);
     this.pointerLockBtn.removeEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
@@ -1456,6 +1480,11 @@ export class HUD {
     target.blur();
     const id = target.dataset.lightingId as LightingPresetId | undefined;
     if (id) this.callbacks.onSelectLighting?.(id);
+  };
+
+  private readonly handleTimeCycleClick = (): void => {
+    this.timeCycleBtn.blur();
+    this.callbacks.onToggleAutoTimeCycle?.(!this.lastAutoTimeCycle);
   };
 
   private readonly handleGraphicsClick = (event: MouseEvent): void => {

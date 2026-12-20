@@ -77,6 +77,115 @@ function detectDefaultGraphicsQuality(): GraphicsQuality {
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
 const SHADOW_RANGE = 148;
+const AUTO_TIME_CYCLE_DURATION_SEC = 135;
+
+interface DynamicTimeKeyframe {
+  readonly phase: number;
+  readonly sunOffset: readonly [number, number, number];
+  readonly sunColor: number;
+  readonly sunIntensity: number;
+  readonly hemiSkyColor: number;
+  readonly hemiGroundColor: number;
+  readonly hemiIntensity: number;
+  readonly fogColor: number;
+  readonly fogDensity: number;
+  readonly exposure: number;
+  readonly bloomStrength: number;
+  readonly turbidity: number;
+  readonly rayleigh: number;
+  readonly mieCoefficient: number;
+  readonly mieDirectionalG: number;
+  readonly azureBlend: number;
+  readonly twilightFactor: number;
+  readonly nightGlow: number;
+}
+
+const ALPINE_TIME_KEYFRAMES: readonly DynamicTimeKeyframe[] = [
+  // 0.00 — Crisp Swiss Azure Midday
+  {
+    phase: 0.0,
+    sunOffset: ALPINE_SUN_OFFSET,
+    sunColor: ALPINE_SUN_COLOR,
+    sunIntensity: ALPINE_SUN_INTENSITY,
+    hemiSkyColor: ALPINE_HEMI_SKY,
+    hemiGroundColor: ALPINE_HEMI_GROUND,
+    hemiIntensity: ALPINE_HEMI_INTENSITY,
+    fogColor: ALPINE_DAY_FOG_COLOR,
+    fogDensity: ALPINE_DAY_FOG_DENSITY,
+    exposure: 0.94,
+    bloomStrength: 0.14,
+    turbidity: 1.8,
+    rayleigh: 2.2,
+    mieCoefficient: 0.004,
+    mieDirectionalG: 0.72,
+    azureBlend: 0.76,
+    twilightFactor: 0.0,
+    nightGlow: 0.0,
+  },
+  // 0.34 — Golden-Orange Alpenglow Sunset
+  {
+    phase: 0.34,
+    sunOffset: [-108, 26, 48],
+    sunColor: 0xff8c48,
+    sunIntensity: 2.65,
+    hemiSkyColor: 0x7384c8,
+    hemiGroundColor: 0x5c412d,
+    hemiIntensity: 0.48,
+    fogColor: 0xc98c6e,
+    fogDensity: 0.00024,
+    exposure: 0.92,
+    bloomStrength: 0.34,
+    turbidity: 8.6,
+    rayleigh: 2.9,
+    mieCoefficient: 0.008,
+    mieDirectionalG: 0.86,
+    azureBlend: 0.1,
+    twilightFactor: 0.16,
+    nightGlow: 0.78,
+  },
+  // 0.56 — Deep Alpine Blue-Hour Twilight (Headlights & Tunnel Glow Pop!)
+  {
+    phase: 0.56,
+    sunOffset: [-48, 22, -96],
+    sunColor: 0x7da4e8,
+    sunIntensity: 0.92,
+    hemiSkyColor: 0x35508c,
+    hemiGroundColor: 0x1d281c,
+    hemiIntensity: 0.38,
+    fogColor: 0x2c426e,
+    fogDensity: 0.00026,
+    exposure: 0.88,
+    bloomStrength: 0.42,
+    turbidity: 4.5,
+    rayleigh: 2.6,
+    mieCoefficient: 0.004,
+    mieDirectionalG: 0.78,
+    azureBlend: 0.05,
+    twilightFactor: 0.68,
+    nightGlow: 1.0,
+  },
+  // 0.78 — Crisp Pink-Gold Alpine Morning Sunrise
+  {
+    phase: 0.78,
+    sunOffset: [108, 30, -24],
+    sunColor: 0xffd294,
+    sunIntensity: 2.55,
+    hemiSkyColor: 0x9ecaf5,
+    hemiGroundColor: 0x5a5038,
+    hemiIntensity: 0.55,
+    fogColor: 0xd8c8b6,
+    fogDensity: 0.00022,
+    exposure: 0.95,
+    bloomStrength: 0.24,
+    turbidity: 5.0,
+    rayleigh: 2.0,
+    mieCoefficient: 0.006,
+    mieDirectionalG: 0.82,
+    azureBlend: 0.32,
+    twilightFactor: 0.02,
+    nightGlow: 0.24,
+  },
+];
 
 interface CachedSky {
   background: THREE.Texture;
@@ -190,6 +299,17 @@ export class Scene {
   private viewportHeight: number;
   private disposed = false;
 
+  // Continuous Dynamic Time-of-Day Cycle state
+  private autoTimeCycle = false;
+  private timeCyclePhase = 0.0;
+  private envRebakeTimer = 0.0;
+  private currentNightGlow = 0.0;
+  private readonly cycleSunDir = new THREE.Vector3();
+  private readonly tmpColorA = new THREE.Color();
+  private readonly tmpColorB = new THREE.Color();
+  private readonly tmpVecA = new THREE.Vector3();
+  private readonly tmpVecB = new THREE.Vector3();
+
   constructor(container: HTMLElement, initialPresetId: LightingPresetId = DEFAULT_LIGHTING_PRESET_ID) {
     this.activePreset = LIGHTING_PRESETS[initialPresetId];
     this.activeSunOffset.set(...this.activePreset.sunOffset);
@@ -225,26 +345,44 @@ export class Scene {
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
 
-    // Physical Three.js `Sky` addon fallback (clamped <= 1.35 nits so sky NEVER triggers white UnrealBloom!)
+    // Physical Three.js `Sky` addon fallback (clamped <= 1.15 nits so sky NEVER triggers white UnrealBloom!)
     this.fallbackSky = new Sky();
     this.fallbackSky.scale.setScalar(10000);
     this.fallbackSky.name = 'ProceduralSkyFallback';
-    this.fallbackSky.material.fragmentShader = this.fallbackSky.material.fragmentShader.replace(
-      'gl_FragColor = vec4( texColor, 1.0 );',
-      /* glsl */ `
-      // Preserve rich Swiss postcard azure blue in linear RGB (sRGB #0A70CE zenith -> #4BA3EB horizon)
-      float skyElev = clamp( direction.y, 0.0, 1.0 );
-      vec3 swissAzure = mix( vec3( 0.065, 0.34, 0.78 ), vec3( 0.004, 0.145, 0.58 ), pow( skyElev, 0.52 ) );
-      texColor = mix( min( texColor, vec3( 1.05 ) ), swissAzure, 0.76 );
-      gl_FragColor = vec4( min( texColor, vec3( 1.15 ) ), 1.0 );
-      `,
-    );
+    this.fallbackSky.material.uniforms.uSwissAzureBlend = { value: 0.76 };
+    this.fallbackSky.material.uniforms.uTwilightFactor = { value: 0.0 };
+    this.fallbackSky.material.fragmentShader = this.fallbackSky.material.fragmentShader
+      .replace(
+        'void main() {',
+        /* glsl */ `
+        uniform float uSwissAzureBlend;
+        uniform float uTwilightFactor;
+        void main() {
+        `,
+      )
+      .replace(
+        'gl_FragColor = vec4( texColor, 1.0 );',
+        /* glsl */ `
+        // Preserve rich Swiss postcard azure blue at midday while transitioning smoothly into sunset & twilight!
+        float skyElev = clamp( direction.y, 0.0, 1.0 );
+        vec3 swissAzure = mix( vec3( 0.065, 0.34, 0.78 ), vec3( 0.004, 0.145, 0.58 ), pow( skyElev, 0.52 ) );
+        vec3 skyClamped = min( texColor, vec3( 1.08 ) );
+        vec3 dayBlended = mix( skyClamped, swissAzure, uSwissAzureBlend );
+        vec3 twilightSky = mix( vec3( 0.11, 0.09, 0.19 ), vec3( 0.012, 0.024, 0.085 ), pow( skyElev, 0.55 ) );
+        vec3 finalSky = mix( dayBlended, twilightSky, uTwilightFactor );
+        gl_FragColor = vec4( min( finalSky, vec3( 1.15 ) ), 1.0 );
+        `,
+      );
     this.fallbackSky.material.needsUpdate = true;
     this.scene.add(this.fallbackSky);
 
     this.skyBakeScene = new THREE.Scene();
     this.skyBakeMesh = new Sky();
     this.skyBakeMesh.scale.setScalar(1000);
+    this.skyBakeMesh.material.uniforms.uSwissAzureBlend = { value: 0.76 };
+    this.skyBakeMesh.material.uniforms.uTwilightFactor = { value: 0.0 };
+    this.skyBakeMesh.material.fragmentShader = this.fallbackSky.material.fragmentShader;
+    this.skyBakeMesh.material.needsUpdate = true;
     this.skyBakeScene.add(this.skyBakeMesh);
 
     this.hemiLight = new THREE.HemisphereLight(
@@ -345,6 +483,8 @@ export class Scene {
   public setLightingPreset(presetId: LightingPresetId): LightingPreset {
     const preset = LIGHTING_PRESETS[presetId];
     this.activePreset = preset;
+    this.timeCyclePhase = presetId === 'sunset' ? 0.34 : presetId === 'morning' ? 0.78 : 0.0;
+    this.currentNightGlow = presetId === 'sunset' ? 0.78 : presetId === 'morning' ? 0.24 : 0.0;
 
     const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
 
@@ -385,6 +525,160 @@ export class Scene {
   /** Cycles cleanly through DAY -> MORNING -> SUNSET -> DAY. */
   public cycleLightingPreset(): LightingPreset {
     return this.setLightingPreset(getNextLightingPresetId(this.activePreset.id));
+  }
+
+  public isAutoTimeCycle(): boolean {
+    return this.autoTimeCycle;
+  }
+
+  /** Enables or disables smooth continuous Dynamic Time-of-Day atmosphere cycling. */
+  public setAutoTimeCycle(enabled: boolean): void {
+    if (this.autoTimeCycle === enabled) return;
+    this.autoTimeCycle = enabled;
+    this.envRebakeTimer = 0;
+    if (!enabled) {
+      this.setLightingPreset(this.activePreset.id);
+    }
+  }
+
+  public getNightGlowFactor(): number {
+    return this.currentNightGlow;
+  }
+
+  /**
+   * Smoothly advances the Dynamic Time-of-Day Cycle across Day -> Sunset -> Twilight -> Morning
+   * at 60 FPS with zero per-frame allocations and throttled PMREM sky reflection updates.
+   */
+  public updateTimeCycle(dt: number): {
+    active: boolean;
+    sunDir: THREE.Vector3;
+    sunColorHex: number;
+    nightGlowFactor: number;
+  } {
+    this.cycleSunDir.copy(this.activeSunOffset).normalize();
+    if (!this.autoTimeCycle) {
+      return {
+        active: false,
+        sunDir: this.cycleSunDir,
+        sunColorHex: this.sunLight.color.getHex(),
+        nightGlowFactor: this.currentNightGlow,
+      };
+    }
+
+    this.timeCyclePhase = (this.timeCyclePhase + dt / AUTO_TIME_CYCLE_DURATION_SEC) % 1.0;
+    const p = this.timeCyclePhase;
+
+    const frames = ALPINE_TIME_KEYFRAMES;
+    let idxA = frames.length - 1;
+    let idxB = 0;
+    for (let i = 0; i < frames.length; i++) {
+      const next = (i + 1) % frames.length;
+      const pA = frames[i].phase;
+      const pB = next === 0 ? 1.0 : frames[next].phase;
+      if (p >= pA && p < pB) {
+        idxA = i;
+        idxB = next;
+        break;
+      }
+    }
+
+    const kfA = frames[idxA];
+    const kfB = frames[idxB];
+    const startP = kfA.phase;
+    const endP = idxB === 0 ? 1.0 : kfB.phase;
+    const rawT = THREE.MathUtils.clamp((p - startP) / Math.max(1e-4, endP - startP), 0, 1);
+    // Quintic smootherstep for silky lighting & color transitions
+    const t = rawT * rawT * rawT * (rawT * (rawT * 6 - 15) + 10);
+
+    // Spherical-style normalized sun arc interpolation so sun never dips underground
+    this.tmpVecA.set(...kfA.sunOffset);
+    this.tmpVecB.set(...kfB.sunOffset);
+    const lenA = this.tmpVecA.length();
+    const lenB = this.tmpVecB.length();
+    this.tmpVecA.normalize();
+    this.tmpVecB.normalize();
+    this.activeSunOffset
+      .copy(this.tmpVecA)
+      .lerp(this.tmpVecB, t)
+      .normalize()
+      .multiplyScalar(THREE.MathUtils.lerp(lenA, lenB, t));
+    this.activeSunOffset.y = Math.max(14, this.activeSunOffset.y);
+
+    this.sunLight.position.set(
+      this.sunTarget.position.x + this.activeSunOffset.x,
+      this.sunTarget.position.y + this.activeSunOffset.y,
+      this.sunTarget.position.z + this.activeSunOffset.z,
+    );
+
+    this.tmpColorA.setHex(kfA.sunColor);
+    this.tmpColorB.setHex(kfB.sunColor);
+    this.sunLight.color.copy(this.tmpColorA).lerp(this.tmpColorB, t);
+    this.sunLight.intensity = THREE.MathUtils.lerp(kfA.sunIntensity, kfB.sunIntensity, t);
+
+    this.tmpColorA.setHex(kfA.hemiSkyColor);
+    this.tmpColorB.setHex(kfB.hemiSkyColor);
+    this.hemiLight.color.copy(this.tmpColorA).lerp(this.tmpColorB, t);
+
+    this.tmpColorA.setHex(kfA.hemiGroundColor);
+    this.tmpColorB.setHex(kfB.hemiGroundColor);
+    this.hemiLight.groundColor.copy(this.tmpColorA).lerp(this.tmpColorB, t);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(kfA.hemiIntensity, kfB.hemiIntensity, t);
+
+    this.tmpColorA.setHex(kfA.fogColor);
+    this.tmpColorB.setHex(kfB.fogColor);
+    this.fog.color.copy(this.tmpColorA).lerp(this.tmpColorB, t);
+    this.fog.density = THREE.MathUtils.lerp(kfA.fogDensity, kfB.fogDensity, t);
+
+    this.renderer.toneMappingExposure = THREE.MathUtils.lerp(kfA.exposure, kfB.exposure, t);
+    if (this.bloomPass) {
+      this.bloomPass.strength = THREE.MathUtils.lerp(kfA.bloomStrength, kfB.bloomStrength, t);
+    }
+
+    const turb = THREE.MathUtils.lerp(kfA.turbidity, kfB.turbidity, t);
+    const ray = THREE.MathUtils.lerp(kfA.rayleigh, kfB.rayleigh, t);
+    const mieC = THREE.MathUtils.lerp(kfA.mieCoefficient, kfB.mieCoefficient, t);
+    const mieG = THREE.MathUtils.lerp(kfA.mieDirectionalG, kfB.mieDirectionalG, t);
+    const azureBlend = THREE.MathUtils.lerp(kfA.azureBlend, kfB.azureBlend, t);
+    const twilightFactor = THREE.MathUtils.lerp(kfA.twilightFactor, kfB.twilightFactor, t);
+    this.currentNightGlow = THREE.MathUtils.lerp(kfA.nightGlow, kfB.nightGlow, t);
+
+    this.cycleSunDir.copy(this.activeSunOffset).normalize();
+    const sunScaled = this.tmpVecA.copy(this.cycleSunDir).multiplyScalar(450000);
+
+    for (const skyObj of [this.fallbackSky, this.skyBakeMesh]) {
+      const u = skyObj.material.uniforms;
+      u.turbidity.value = turb;
+      u.rayleigh.value = ray;
+      u.mieCoefficient.value = mieC;
+      u.mieDirectionalG.value = mieG;
+      if (u.showSunDisc) u.showSunDisc.value = 0.00025;
+      if (u.uSwissAzureBlend) u.uSwissAzureBlend.value = azureBlend;
+      if (u.uTwilightFactor) u.uTwilightFactor.value = twilightFactor;
+      (u.sunPosition.value as THREE.Vector3).copy(sunScaled);
+    }
+
+    this.fallbackSky.visible = true;
+    this.scene.background = null;
+
+    // Throttle PMREM sky reflection rebake to once every 2.4s to keep 60 FPS butter-smooth
+    this.envRebakeTimer += dt;
+    if (this.envRebakeTimer >= 2.4) {
+      this.envRebakeTimer = 0;
+      const nextEnvTarget = this.pmremGenerator.fromScene(this.skyBakeScene);
+      if (this.fallbackEnvTarget) {
+        this.fallbackEnvTarget.dispose();
+      }
+      this.fallbackEnvTarget = nextEnvTarget;
+      this.scene.environment = nextEnvTarget.texture;
+      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.92, 0.48, twilightFactor);
+    }
+
+    return {
+      active: true,
+      sunDir: this.cycleSunDir,
+      sunColorHex: this.sunLight.color.getHex(),
+      nightGlowFactor: this.currentNightGlow,
+    };
   }
 
   public add(object: THREE.Object3D): void {
@@ -610,6 +904,17 @@ export class Scene {
       u.mieDirectionalG.value = cfg.mieDirectionalG;
       if (u.showSunDisc) {
         u.showSunDisc.value = 0.00025;
+      }
+      if (u.uSwissAzureBlend) {
+        u.uSwissAzureBlend.value =
+          this.activePreset.id === 'day'
+            ? 0.76
+            : this.activePreset.id === 'morning'
+              ? 0.32
+              : 0.1;
+      }
+      if (u.uTwilightFactor) {
+        u.uTwilightFactor.value = this.activePreset.id === 'sunset' ? 0.16 : 0.0;
       }
       (u.sunPosition.value as THREE.Vector3).copy(sunPosScaled);
     };
