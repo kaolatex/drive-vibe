@@ -218,9 +218,9 @@ export class HUD {
           </div>
 
           <nav class="lobby-nav" aria-label="Lobby navigation">
-            <button type="button" class="lobby-nav-btn is-active" data-lobby-tab="home">HOME</button>
-            <button type="button" class="lobby-nav-btn" data-lobby-tab="garage">GARAGE</button>
-            <button type="button" class="lobby-nav-btn" data-lobby-tab="maps">MAPS</button>
+            <button type="button" class="lobby-nav-btn is-active" data-lobby-tab="home"><span>HOME</span></button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="garage"><span>GARAGE</span></button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="maps"><span>MAPS</span></button>
             <button
               type="button"
               class="lobby-nav-btn is-disabled"
@@ -1109,7 +1109,7 @@ export class HUD {
       btn.type = 'button';
       btn.className = 'lobby-scene-btn';
       btn.dataset.lobbyScene = id;
-      btn.textContent = LOBBY_SCENE_LABELS[id];
+      btn.innerHTML = `<span>${LOBBY_SCENE_LABELS[id]}</span>`;
       btn.setAttribute('aria-pressed', 'false');
       this.lobbySceneBarEl.appendChild(btn);
       this.lobbySceneButtonMap.set(id, btn);

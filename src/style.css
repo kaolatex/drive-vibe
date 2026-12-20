@@ -105,10 +105,15 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 9px 14px;
+  padding: 9px 18px;
   background: rgba(11, 13, 16, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(12px);
+  transform: skewX(var(--fh-skew));
+}
+
+.lobby-brand > * {
+  transform: skewX(calc(var(--fh-skew) * -1));
 }
 
 .lobby-brand-mark {
@@ -135,10 +140,11 @@ body,
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  padding: 4px 6px;
+  padding: 4px;
   background: rgba(11, 13, 16, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(12px);
+  transform: skewX(var(--fh-skew));
 }
 
 .lobby-nav-btn {
@@ -156,7 +162,6 @@ body,
   font-weight: 700;
   letter-spacing: 0.14em;
   cursor: pointer;
-  transform: skewX(var(--fh-skew));
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
@@ -684,17 +689,18 @@ body,
 .lobby-scene-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   padding: 4px;
   background: rgba(11, 13, 16, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.16);
   backdrop-filter: blur(12px);
+  transform: skewX(var(--fh-skew));
   pointer-events: auto;
 }
 
 .lobby-scene-btn {
   appearance: none;
-  padding: 7px 13px;
+  padding: 7px 14px;
   background: transparent;
   border: 1px solid transparent;
   color: rgba(244, 245, 247, 0.72);
@@ -703,9 +709,13 @@ body,
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.14em;
-  transform: skewX(var(--fh-skew));
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.lobby-scene-btn > span {
+  display: inline-block;
+  transform: skewX(calc(var(--fh-skew) * -1));
 }
 
 .lobby-scene-btn:hover {
@@ -729,9 +739,6 @@ body,
 @media (max-width: 820px) {
   .lobby-topbar {
     flex-wrap: wrap;
-  }
-  .lobby-drive-cta {
-    padding: 9px 15px;
   }
   .lobby-footer-meta {
     display: none;
@@ -763,13 +770,17 @@ body,
 }
 
 .hud-admin-pill {
-  padding: 9px 12px;
-  background: rgba(255, 255, 255, 0.92);
+  padding: 9px 14px;
+  background: rgba(255, 255, 255, 0.94);
   color: #0b0d10;
+  font-family: var(--font-display);
+  font-style: italic;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.14em;
   border: 1px solid #ffffff;
+  box-shadow: 4px 3px 0 var(--fh-accent);
+  transform: skewX(var(--fh-skew));
 }
 
 .hud-admin-pill[hidden] {
