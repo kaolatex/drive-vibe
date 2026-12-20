@@ -197,6 +197,9 @@ function bootstrap(): void {
     onBackToTitle: () => returnToTitleScreen('showcase'),
     onOpenGarage: () => returnToTitleScreen('garage'),
     onSettingsOpenChange: (open) => {
+      if (screenMode === 'playing') {
+        minimap.setVisible(!open);
+      }
       if (open) {
         input.clearTouchControls();
         if (camera.isPointerLocked()) {

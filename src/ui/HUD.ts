@@ -6,6 +6,7 @@ import type { MapConfig } from '../data/maps';
 
 export type ScreenMode = 'title' | 'playing';
 export type LobbyTab = 'home' | 'garage' | 'maps';
+export type SettingsTab = 'display' | 'audio' | 'controls' | 'session';
 
 export interface HudVehicleOption {
   id: string;
@@ -78,6 +79,7 @@ const LOBBY_SCENE_LABELS: Record<LobbySceneId, string> = {
 };
 
 const GEAR_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`;
+const CLOSE_SVG = `<svg viewBox="0 0 28 28" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true"><path d="M5 5l18 18M23 5L5 23"/></svg>`;
 
 /**
  * Drive Vibe v0.2 Unified Lobby & Monochrome Telemetry Controller:
@@ -137,11 +139,15 @@ export class HUD {
   private readonly driftBadgeEl: HTMLElement;
   private readonly telemetryBoxEl: HTMLElement;
 
-  // Unified Settings Modal elements (System & Environment ONLY — zero vehicle duplication)
+  // Unified Settings Overlay elements (Forza Horizon-inspired slanted tabs, full-screen blur, zero vehicle duplication)
   private readonly settingsBackdropEl: HTMLElement;
   private readonly settingsCloseBtn: HTMLButtonElement;
   private readonly settingsGarageBtn: HTMLButtonElement;
   private readonly backToTitleBtn: HTMLButtonElement;
+  private readonly settingsTabButtons = new Map<SettingsTab, HTMLButtonElement>();
+  private readonly settingsTabPanels = new Map<SettingsTab, HTMLElement>();
+  private readonly settingsSessionInGameEl: HTMLElement;
+  private readonly settingsSessionLobbyEl: HTMLElement;
   private readonly lightingGroupEl: HTMLElement;
   private readonly graphicsGroupEl: HTMLElement;
   private readonly muteToggleBtn: HTMLButtonElement;
@@ -164,6 +170,7 @@ export class HUD {
 
   // State caches to minimize per-frame DOM writes
   private activeLobbyTab: LobbyTab = 'home';
+  private activeSettingsTab: SettingsTab = 'display';
   private settingsOpen = false;
   private lastScreenMode: ScreenMode | null = null;
   private lastLobbyScene: LobbySceneId | null = null;
@@ -430,83 +437,211 @@ export class HUD {
         </div>
       </div>
 
-      <!-- 4. UNIFIED SETTINGS MODAL -->
+      <!-- 4. FULL-SCREEN AAA SLANTED SETTINGS OVERLAY (Forza Horizon-inspired) -->
       <div class="settings-backdrop" data-ui="settings-backdrop" hidden>
-        <div class="settings-modal" role="dialog" aria-modal="true" aria-label="Drive Vibe Settings">
-          <header class="settings-header">
-            <div class="settings-title-wrap">
-              <span class="settings-eyebrow">DRIVE VIBE · ${APP_VERSION_LABEL}</span>
-              <h2 class="settings-title">SETTINGS</h2>
-            </div>
-            <button type="button" class="settings-close-btn" data-ui="settings-close" aria-label="Close Settings">
-              CLOSE · ESC
+        <div class="settings-stage" role="dialog" aria-modal="true" aria-label="Drive Vibe Settings">
+          <div class="settings-topbar">
+            <nav class="settings-tab-row" role="tablist" aria-label="Settings categories">
+              <button
+                type="button"
+                class="fh-tab is-active"
+                role="tab"
+                data-settings-tab="display"
+                aria-selected="true"
+                style="--i:0"
+              >
+                <span class="fh-tab-label">DISPLAY</span>
+              </button>
+              <button
+                type="button"
+                class="fh-tab"
+                role="tab"
+                data-settings-tab="audio"
+                aria-selected="false"
+                style="--i:1"
+              >
+                <span class="fh-tab-label">AUDIO</span>
+              </button>
+              <button
+                type="button"
+                class="fh-tab"
+                role="tab"
+                data-settings-tab="controls"
+                aria-selected="false"
+                style="--i:2"
+              >
+                <span class="fh-tab-label">CONTROLS</span>
+              </button>
+              <button
+                type="button"
+                class="fh-tab"
+                role="tab"
+                data-settings-tab="session"
+                aria-selected="false"
+                style="--i:3"
+              >
+                <span class="fh-tab-label">SESSION</span>
+              </button>
+            </nav>
+
+            <button
+              type="button"
+              class="settings-x-btn"
+              data-ui="settings-close"
+              aria-label="Close Settings (Esc)"
+              title="Close (Esc)"
+            >
+              ${CLOSE_SVG}
             </button>
-          </header>
+          </div>
 
-          <div class="settings-body">
-            <div class="settings-section">
-              <div class="settings-label">LIGHTING / ENVIRONMENT</div>
-              <div class="settings-segmented" data-ui="settings-lighting" role="group" aria-label="Select lighting preset"></div>
+          <div class="settings-subhead">
+            <span class="settings-kicker">DRIVE VIBE · ${APP_VERSION_LABEL}</span>
+            <span class="settings-subhead-hint">ESC CLOSE · Q / E SWITCH TAB</span>
+          </div>
+
+          <div class="settings-panels">
+            <!-- TAB 1: DISPLAY -->
+            <div class="settings-list" data-settings-panel="display" role="tabpanel">
+              <div class="fh-row" style="--r:0">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Lighting &amp; Environment</span>
+                  <span class="fh-row-desc">บรรยากาศแสง ท้องฟ้า HD และเงารอบฉาก</span>
+                </div>
+                <div class="settings-segmented" data-ui="settings-lighting" role="group" aria-label="Select lighting preset"></div>
+              </div>
+
+              <div class="fh-row" style="--r:1">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Graphics Quality</span>
+                  <span class="fh-row-desc">ปรับคุณภาพเงา MSAA และ Bloom เพื่อคุมเฟรมเรต</span>
+                </div>
+                <div class="settings-segmented" data-ui="settings-graphics" role="group" aria-label="Select graphics quality"></div>
+              </div>
             </div>
 
-            <div class="settings-section">
-              <div class="settings-label-row">
-                <span class="settings-label">AUDIO</span>
-                <span class="settings-value-readout" data-ui="volume-value">100%</span>
-              </div>
-              <div class="settings-audio-row">
+            <!-- TAB 2: AUDIO -->
+            <div class="settings-list" data-settings-panel="audio" role="tabpanel" hidden>
+              <div class="fh-row" style="--r:0">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Sound Output</span>
+                  <span class="fh-row-desc">เปิดหรือปิดเสียงเครื่องยนต์ ยาง และลมทั้งหมด</span>
+                </div>
                 <button type="button" class="settings-toggle-btn" data-ui="settings-mute" aria-pressed="false">
                   SOUND: ON
                 </button>
-                <input
-                  type="range"
-                  class="settings-slider"
-                  data-ui="volume-slider"
-                  min="0"
-                  max="100"
-                  step="1"
-                  value="100"
-                  aria-label="Master Volume"
-                />
+              </div>
+
+              <div class="fh-row" style="--r:1">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Master Volume</span>
+                  <span class="fh-row-desc">ระดับความดังหลักของระบบเสียง</span>
+                </div>
+                <div class="fh-slider-wrap">
+                  <input
+                    type="range"
+                    class="settings-slider"
+                    data-ui="volume-slider"
+                    min="0"
+                    max="100"
+                    step="1"
+                    value="100"
+                    aria-label="Master Volume"
+                  />
+                  <span class="settings-value-readout" data-ui="volume-value">100%</span>
+                </div>
               </div>
             </div>
 
-            <div class="settings-section">
-              <div class="settings-label">CAMERA &amp; CONTROLS</div>
-              <div class="settings-toggle-grid">
+            <!-- TAB 3: CONTROLS -->
+            <div class="settings-list" data-settings-panel="controls" role="tabpanel" hidden>
+              <div class="fh-row" style="--r:0">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Mouse Free-Look (No Cursor)</span>
+                  <span class="fh-row-desc">ซ่อนเคอร์เซอร์และหันมุมกล้องรอบรถด้วยเมาส์</span>
+                </div>
                 <button type="button" class="settings-toggle-btn" data-ui="settings-cursor" aria-pressed="false">
                   NO CURSOR: OFF
                 </button>
+              </div>
+
+              <div class="fh-row" style="--r:1">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Admin Free-Cam</span>
+                  <span class="fh-row-desc">โหมดบินสำรวจแมพอย่างอิสระ (WASD · Q/E · Shift)</span>
+                </div>
                 <button type="button" class="settings-toggle-btn" data-ui="settings-admin" aria-pressed="false">
                   ADMIN FREE-CAM: OFF
                 </button>
               </div>
+
+              <div class="fh-row" style="--r:2">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Mobile Touch GUI</span>
+                  <span class="fh-row-desc">แสดงปุ่มสัมผัสหน้าจอสำหรับมือถือหรือแท็บเล็ต</span>
+                </div>
+                <button type="button" class="settings-toggle-btn" data-ui="settings-mobile" aria-pressed="false">
+                  MOBILE GUI: OFF
+                </button>
+              </div>
+
+              <div class="fh-row fh-row-static" style="--r:3">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Keybindings</span>
+                  <span class="fh-row-desc">ปุ่มควบคุมหลักบนคีย์บอร์ด</span>
+                </div>
+                <div class="fh-keyhints">
+                  <span><kbd>WASD</kbd> DRIVE</span>
+                  <span><kbd>SPACE</kbd> HANDBRAKE</span>
+                  <span><kbd>C</kbd> CAMERA</span>
+                  <span><kbd>M</kbd> MAP</span>
+                  <span><kbd>F</kbd> FREE-CAM</span>
+                </div>
+              </div>
             </div>
 
-            <div class="settings-section">
-              <div class="settings-label">MOBILE / TOUCH</div>
-              <button type="button" class="settings-toggle-btn settings-toggle-full" data-ui="settings-mobile" aria-pressed="false">
-                MOBILE GUI: OFF
-              </button>
-            </div>
+            <!-- TAB 4: SESSION -->
+            <div class="settings-list" data-settings-panel="session" role="tabpanel" hidden>
+              <div class="settings-session-group" data-ui="settings-session-ingame" hidden>
+                <div class="fh-row" style="--r:0">
+                  <div class="fh-row-meta">
+                    <span class="fh-row-title">Open 3D Garage</span>
+                    <span class="fh-row-desc">เข้าโชว์รูมเพื่อสลับรถหรือดูสเปก (R35 · S1000RR · S15)</span>
+                  </div>
+                  <button type="button" class="settings-action-btn" data-ui="settings-garage">
+                    GARAGE →
+                  </button>
+                </div>
 
-            <div class="settings-section">
-              <div class="settings-label">GRAPHICS QUALITY</div>
-              <div class="settings-segmented" data-ui="settings-graphics" role="group" aria-label="Select graphics quality"></div>
+                <div class="fh-row" style="--r:1">
+                  <div class="fh-row-meta">
+                    <span class="fh-row-title">Return to Lobby</span>
+                    <span class="fh-row-desc">กลับไปหน้าแรกเพื่อเลือกแผนที่หรือซีน 3D</span>
+                  </div>
+                  <button type="button" class="settings-action-btn" data-ui="back-to-title">
+                    ← LOBBY
+                  </button>
+                </div>
+              </div>
+
+              <div class="settings-session-group" data-ui="settings-session-lobby">
+                <div class="fh-row fh-row-static" style="--r:0">
+                  <div class="fh-row-meta">
+                    <span class="fh-row-title">Drive Vibe Build</span>
+                    <span class="fh-row-desc">เวอร์ชันปัจจุบันสำหรับทดสอบบนเบราว์เซอร์</span>
+                  </div>
+                  <span class="fh-row-value">${APP_VERSION_LABEL}</span>
+                </div>
+                <div class="fh-row fh-row-static" style="--r:1">
+                  <div class="fh-row-meta">
+                    <span class="fh-row-title">Active Map Status</span>
+                    <span class="fh-row-desc">Bangsaen Coast · อยู่ระหว่างพัฒนา Roadmap</span>
+                  </div>
+                  <span class="fh-row-value">IN DEVELOPMENT</span>
+                </div>
+              </div>
             </div>
           </div>
-
-          <footer class="settings-footer">
-            <div class="settings-footer-actions">
-              <button type="button" class="settings-footer-btn settings-back-btn" data-ui="settings-garage" hidden>
-                GARAGE
-              </button>
-              <button type="button" class="settings-footer-btn settings-back-btn" data-ui="back-to-title" hidden>
-                ← LOBBY
-              </button>
-            </div>
-            <span class="settings-shortcuts-hint">C CAM · M MAP · F ADMIN · ESC MENU</span>
-          </footer>
         </div>
       </div>
     `;
@@ -562,6 +697,15 @@ export class HUD {
     this.settingsCloseBtn = this.query('[data-ui="settings-close"]') as HTMLButtonElement;
     this.settingsGarageBtn = this.query('[data-ui="settings-garage"]') as HTMLButtonElement;
     this.backToTitleBtn = this.query('[data-ui="back-to-title"]') as HTMLButtonElement;
+    this.settingsSessionInGameEl = this.query('[data-ui="settings-session-ingame"]');
+    this.settingsSessionLobbyEl = this.query('[data-ui="settings-session-lobby"]');
+    for (const tab of ['display', 'audio', 'controls', 'session'] as const) {
+      this.settingsTabButtons.set(
+        tab,
+        this.query(`[data-settings-tab="${tab}"]`) as HTMLButtonElement,
+      );
+      this.settingsTabPanels.set(tab, this.query(`[data-settings-panel="${tab}"]`));
+    }
     this.lightingGroupEl = this.query('[data-ui="settings-lighting"]');
     this.graphicsGroupEl = this.query('[data-ui="settings-graphics"]');
     this.muteToggleBtn = this.query('[data-ui="settings-mute"]') as HTMLButtonElement;
@@ -592,6 +736,10 @@ export class HUD {
     this.lobbyHomeMapsBtn.addEventListener('click', this.handleGoToMapsClick);
 
     // Wire In-Game & Settings listeners
+    for (const [, btn] of this.settingsTabButtons) {
+      btn.addEventListener('click', this.handleSettingsTabClick);
+    }
+    window.addEventListener('keydown', this.handleSettingsKeydown);
     this.settingsTriggerBtn.addEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.addEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.addEventListener('click', this.handleBackdropClick);
@@ -631,6 +779,27 @@ export class HUD {
     }
   }
 
+  public setSettingsTab(tab: SettingsTab): void {
+    this.activeSettingsTab = tab;
+    for (const [id, btn] of this.settingsTabButtons) {
+      const active = id === tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-selected', String(active));
+    }
+    for (const [id, panel] of this.settingsTabPanels) {
+      if (id === tab) {
+        panel.hidden = false;
+        // Re-trigger staggered spring slide-in animation cleanly on tab switch
+        panel.classList.remove('is-animating');
+        void panel.offsetWidth;
+        panel.classList.add('is-animating');
+      } else {
+        panel.hidden = true;
+        panel.classList.remove('is-animating');
+      }
+    }
+  }
+
   public isSettingsOpen(): boolean {
     return this.settingsOpen;
   }
@@ -641,6 +810,13 @@ export class HUD {
     this.settingsBackdropEl.hidden = !open;
     if (open) {
       this.releaseAllTouchPointers();
+      // Re-trigger kinetic pop-in animation for tabs and active panel rows
+      this.settingsBackdropEl.classList.remove('is-open');
+      void this.settingsBackdropEl.offsetWidth;
+      this.settingsBackdropEl.classList.add('is-open');
+      this.setSettingsTab(this.activeSettingsTab);
+    } else {
+      this.settingsBackdropEl.classList.remove('is-open');
     }
     this.syncTouchOverlayVisibility();
     this.callbacks.onSettingsOpenChange?.(open);
@@ -657,8 +833,8 @@ export class HUD {
       const isLobby = data.screenMode === 'title';
       this.lobbyLayerEl.hidden = !isLobby;
       this.inGameLayerEl.hidden = isLobby;
-      this.settingsGarageBtn.hidden = isLobby;
-      this.backToTitleBtn.hidden = isLobby;
+      this.settingsSessionInGameEl.hidden = isLobby;
+      this.settingsSessionLobbyEl.hidden = !isLobby;
       if (isLobby) {
         this.releaseAllTouchPointers();
       }
@@ -741,6 +917,7 @@ export class HUD {
     if (volumePct !== this.lastVolumePct) {
       this.lastVolumePct = volumePct;
       this.volumeValueEl.textContent = `${volumePct}%`;
+      this.volumeSliderEl.style.setProperty('--vol-pct', `${volumePct}%`);
       if (Number(this.volumeSliderEl.value) !== volumePct) {
         this.volumeSliderEl.value = String(volumePct);
       }
@@ -829,6 +1006,10 @@ export class HUD {
     this.mapsListEl.removeEventListener('click', this.handleMapCardClick);
     this.lobbySceneBarEl.removeEventListener('click', this.handleLobbySceneClick);
 
+    for (const [, btn] of this.settingsTabButtons) {
+      btn.removeEventListener('click', this.handleSettingsTabClick);
+    }
+    window.removeEventListener('keydown', this.handleSettingsKeydown);
     this.settingsTriggerBtn.removeEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.removeEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.removeEventListener('click', this.handleBackdropClick);
@@ -1100,6 +1281,27 @@ export class HUD {
     this.callbacks.onPlay?.();
   };
 
+  private readonly handleSettingsTabClick = (event: MouseEvent): void => {
+    const btn = event.currentTarget;
+    if (!(btn instanceof HTMLButtonElement)) return;
+    btn.blur();
+    const tab = btn.dataset.settingsTab as SettingsTab | undefined;
+    if (tab && tab !== this.activeSettingsTab) {
+      this.setSettingsTab(tab);
+    }
+  };
+
+  private readonly handleSettingsKeydown = (event: KeyboardEvent): void => {
+    if (!this.settingsOpen) return;
+    const order: readonly SettingsTab[] = ['display', 'audio', 'controls', 'session'];
+    const idx = order.indexOf(this.activeSettingsTab);
+    if (event.key === 'q' || event.key === 'Q' || event.key === '[') {
+      this.setSettingsTab(order[(idx - 1 + order.length) % order.length]);
+    } else if (event.key === 'e' || event.key === 'E' || event.key === ']') {
+      this.setSettingsTab(order[(idx + 1) % order.length]);
+    }
+  };
+
   private readonly handleOpenSettingsClick = (): void => {
     this.lobbyTopSettingsBtn.blur();
     this.settingsTriggerBtn.blur();
@@ -1163,8 +1365,9 @@ export class HUD {
   };
 
   private readonly handleVolumeInput = (): void => {
-    const vol = Math.min(Math.max(Number(this.volumeSliderEl.value) / 100, 0), 1);
-    this.callbacks.onMasterVolumeChange?.(vol);
+    const raw = Math.min(Math.max(Number(this.volumeSliderEl.value), 0), 100);
+    this.volumeSliderEl.style.setProperty('--vol-pct', `${raw}%`);
+    this.callbacks.onMasterVolumeChange?.(raw / 100);
   };
 
   private readonly handlePointerLockClick = (): void => {
