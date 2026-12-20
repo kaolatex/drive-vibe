@@ -131,9 +131,9 @@ function createSpruceFoliageAlphaTexture(maxAnisotropy: number): THREE.CanvasTex
           const nAng = side * (0.55 + rand() * 0.65);
           const nLen = (11 + (1 - t) * 10) * (0.75 + rand() * 0.5);
 
-          const green = Math.floor(72 + t * 48 + rand() * 26);
-          const red = Math.floor(32 + t * 34 + rand() * 14);
-          const blue = Math.floor(24 + t * 18 + rand() * 12);
+          const green = Math.floor(108 + t * 58 + rand() * 26);
+          const red = Math.floor(54 + t * 44 + rand() * 16);
+          const blue = Math.floor(38 + t * 22 + rand() * 14);
           ctx.strokeStyle = `rgba(${red},${green},${blue},1)`;
           ctx.lineWidth = 2.6 + (1 - t) * 1.6;
           ctx.lineCap = 'round';
@@ -155,11 +155,11 @@ function createSpruceFoliageAlphaTexture(maxAnisotropy: number): THREE.CanvasTex
     ctx.restore();
   }
 
-  // Dense core needle cluster around trunk attachment
+  // Dense core needle cluster around trunk attachment (sunlit alpine spruce tone)
   const core = ctx.createRadialGradient(cx, cy, 8, cx, cy, 68);
-  core.addColorStop(0, 'rgba(32, 64, 28, 1)');
-  core.addColorStop(0.75, 'rgba(42, 82, 32, 0.95)');
-  core.addColorStop(1, 'rgba(46, 88, 34, 0)');
+  core.addColorStop(0, 'rgba(48, 88, 38, 1)');
+  core.addColorStop(0.75, 'rgba(64, 114, 46, 0.95)');
+  core.addColorStop(1, 'rgba(72, 124, 50, 0)');
   ctx.fillStyle = core;
   ctx.beginPath();
   ctx.arc(cx, cy, 68, 0, Math.PI * 2);
@@ -657,9 +657,9 @@ function createOnBeforeCompileTerrainMaterial(textures: {
 }): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.9,
-    metalness: 0.02,
-    envMapIntensity: 0.55,
+    roughness: 0.92,
+    metalness: 0.01,
+    envMapIntensity: 0.28,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -734,6 +734,30 @@ function createOnBeforeCompileTerrainMaterial(textures: {
           );
         }
 
+        // High-frequency 3-octave FBM in fragment shader to break up mesh facets & carve alpine rock gullies
+        float alpineFragFbm(vec2 p) {
+          float s = 0.0;
+          float a = 0.5;
+          mat2 r = mat2(0.80, -0.60, 0.60, 0.80);
+          for (int i = 0; i < 3; i++) {
+            s += a * alpineNoise(p);
+            p = r * p * 2.13 + vec2(7.3, 4.1);
+            a *= 0.5;
+          }
+          return s;
+        }
+
+        // Analytical finite-difference micro-relief normal perturbation to mask distant mountain grid ripples
+        vec3 alpineDetailNormal(vec3 wp, vec3 wn, float freq, float amp) {
+          vec2 p = wp.xz * freq + vec2(wp.y * freq * 0.65, -wp.y * freq * 0.45);
+          float e = 0.35;
+          float h0 = alpineFragFbm(p);
+          float hx = alpineFragFbm(p + vec2(e, 0.0));
+          float hz = alpineFragFbm(p + vec2(0.0, e));
+          vec3 g = vec3(h0 - hx, 0.0, h0 - hz) * (amp / e);
+          return g - wn * dot(g, wn);
+        }
+
         // Dual-Scale UV Blending (near detail + rotated macro scale) eliminates tiling repetition
         vec3 sampleDualScale(sampler2D tex, vec2 uv, float macroRatio) {
           vec3 nearS = texture2D(tex, uv).rgb;
@@ -771,64 +795,78 @@ function createOnBeforeCompileTerrainMaterial(textures: {
         vec3 triW = pow(abs(wn), vec3(4.2));
         triW /= (triW.x + triW.y + triW.z + 1e-5);
 
-        float macroVar = alpineNoise(wp.xz * 0.0045);
-        float patchVar = alpineNoise(wp.xz * 0.022 + vec2(5.7, -3.4));
-        float fineVar  = alpineNoise(wp.xz * 0.085 - vec2(2.1, 8.9));
+        float macroVar = alpineFragFbm(wp.xz * 0.0038);
+        float patchVar = alpineFragFbm(wp.xz * 0.018 + vec2(5.7, -3.4));
+        float fineVar  = alpineNoise(wp.xz * 0.095 - vec2(2.1, 8.9));
+        float soilPatch = smoothstep(0.55, 0.78, alpineFragFbm(wp.xz * 0.0092 + vec2(-11.4, 8.2)));
+        float rockGully = abs(alpineFragFbm(wp.xz * 0.024 + wp.y * 0.014) * 2.0 - 1.0);
+        float ridgeBreak = alpineFragFbm(wp.xz * 0.015 + vec2(wp.y * 0.011, -wp.y * 0.008));
 
-        // 1. Sunlit Swiss Alpine Meadow Grass (#5CA32E - #8DC63F vibrant sunlit pasture tones)
-        vec3 grassTex = sampleDualScale(uGrassDiff, wp.xz * 0.065, 0.29);
-        float grassLuma = dot(grassTex, vec3(0.299, 0.587, 0.114));
-        vec3 meadowLush  = vec3(0.16, 0.43, 0.06); // Linear sRGB equivalent of rich emerald #5CA32E
-        vec3 meadowSunny = vec3(0.35, 0.62, 0.11); // Linear sRGB equivalent of warm sunlit #8DC63F
-        vec3 grassBase = mix(meadowLush, meadowSunny, smoothstep(0.22, 0.82, macroVar * 0.65 + patchVar * 0.35));
-        vec3 grassAlbedo = grassBase * (0.62 + grassLuma * 1.18);
-        float grassRough = clamp(sampleDualScale(uGrassRough, wp.xz * 0.065, 0.29).r, 0.62, 0.96);
-        vec2 gNor2 = (sampleDualScale(uGrassNor, wp.xz * 0.065, 0.29).xy * 2.0 - 1.0) * 0.75;
-        vec3 grassPerturb = vec3(gNor2.x, 0.0, gNor2.y);
+        // 1. Natural Deep Swiss Alpine Meadow Grass (matched to 3D grass tufts — zero flat mint pastel!)
+        vec3 grassRaw = sampleDualScale(uGrassDiff, wp.xz * 0.125, 0.28);
+        // Enhance organic leafy_grass contrast so real blades & humus show clearly without grey washout
+        vec3 grassContrast = clamp((grassRaw - 0.08) * 1.75 + 0.10, 0.02, 1.0);
+        float grassLuma = dot(grassContrast, vec3(0.299, 0.587, 0.114));
 
-        // 2. Steep Fractured Swiss Granite Cliff Rock (> 28° slope => cos(28°) = 0.883, strong 2.2x NormalMap!)
-        vec3 cliffTex = sampleTriplanar(uCliffDiff, wp, triW, 0.024);
+        vec3 meadowDeep  = vec3(0.036, 0.104, 0.014); // Deep shaded alpine turf matching 3D grass base
+        vec3 meadowSunny = vec3(0.096, 0.194, 0.024); // Natural sunlit olive-green Swiss pasture
+        vec3 meadowEarth = vec3(0.094, 0.064, 0.032); // Warm brown alpine soil/moss patches
+        vec3 grassTint = mix(meadowDeep, meadowSunny, smoothstep(0.22, 0.78, macroVar * 0.62 + patchVar * 0.38));
+        grassTint = mix(grassTint, meadowEarth, soilPatch * 0.44);
+        // Modulate natural green tint directly by leafy_grass texture contrast so real grass grain pops!
+        vec3 grassAlbedo = grassTint * (0.44 + grassLuma * 1.38) + grassContrast * vec3(0.035, 0.055, 0.018);
+        float grassRough = clamp(sampleDualScale(uGrassRough, wp.xz * 0.125, 0.28).r * 1.12, 0.84, 0.99);
+        vec2 gNor2 = (sampleDualScale(uGrassNor, wp.xz * 0.125, 0.28).xy * 2.0 - 1.0) * 1.85;
+        vec3 grassPerturb = vec3(gNor2.x, 0.0, gNor2.y) + alpineDetailNormal(wp, wn, 0.048, 0.18);
+
+        // 2. High-Contrast Steep Fractured Swiss Granite Cliff Rock (starts at 20°-22° slope, strong 2.5x NormalMap!)
+        vec3 cliffTex = sampleTriplanar(uCliffDiff, wp, triW, 0.032);
         float cliffLuma = dot(cliffTex, vec3(0.299, 0.587, 0.114));
-        vec3 graniteDark = vec3(0.11, 0.125, 0.145);
-        vec3 graniteLight = vec3(0.32, 0.345, 0.38);
-        vec3 cliffAlbedo = mix(graniteDark, graniteLight, clamp(cliffLuma * 1.35 + (patchVar - 0.5) * 0.22, 0.0, 1.0));
-        float cliffRough = clamp(sampleTriplanar(uCliffRough, wp, triW, 0.024).r, 0.58, 0.96);
-        vec3 cliffPerturb = sampleTriplanarWorldNormal(uCliffNor, wp, wn, triW, 0.026, 2.2);
+        float cliffContrast = clamp((cliffLuma - 0.18) * 1.75 + 0.20, 0.0, 1.0);
+        vec3 graniteDark  = vec3(0.042, 0.050, 0.064);
+        vec3 graniteLight = vec3(0.215, 0.238, 0.268);
+        vec3 cliffAlbedo = mix(graniteDark, graniteLight, clamp(cliffContrast + (patchVar - 0.5) * 0.30 - (1.0 - rockGully) * 0.22, 0.0, 1.0));
+        float cliffRough = clamp(sampleTriplanar(uCliffRough, wp, triW, 0.032).r, 0.66, 0.98);
+        vec3 cliffPerturb = sampleTriplanarWorldNormal(uCliffNor, wp, wn, triW, 0.034, 2.55)
+                          + alpineDetailNormal(wp, wn, 0.018, 0.62)
+                          + alpineDetailNormal(wp, wn, 0.068, 0.38);
 
-        // 3. High-Contrast Alpine Glacier Snow (> 260m on non-sheer ledges/bowls, dark rock ribs exposed!)
-        vec3 snowTex = sampleDualScale(uSnowDiff, wp.xz * 0.042, 0.33);
-        vec3 snowAlbedo = mix(snowTex, vec3(0.88, 0.93, 0.98), 0.42);
-        float snowRough = clamp(sampleDualScale(uSnowRough, wp.xz * 0.042, 0.33).r * 0.85, 0.42, 0.82);
-        vec2 sNor2 = (sampleDualScale(uSnowNor, wp.xz * 0.042, 0.33).xy * 2.0 - 1.0) * 0.85;
-        vec3 snowPerturb = vec3(sNor2.x, 0.0, sNor2.y);
+        // 3. Crisp High-Contrast Alpine Glacier Snow (dual-freq detail normal completely masks distant mesh grid ripples!)
+        vec3 snowTex = sampleDualScale(uSnowDiff, wp.xz * 0.048, 0.31);
+        vec3 snowAlbedo = mix(snowTex, vec3(0.84, 0.90, 0.97), 0.38) * (0.88 + patchVar * 0.16);
+        float snowRough = clamp(sampleDualScale(uSnowRough, wp.xz * 0.048, 0.31).r * 0.90, 0.52, 0.86);
+        vec2 sNor2 = (sampleDualScale(uSnowNor, wp.xz * 0.048, 0.31).xy * 2.0 - 1.0) * 1.35;
+        vec3 snowPerturb = vec3(sNor2.x, 0.0, sNor2.y)
+                         + alpineDetailNormal(wp, wn, 0.017, 0.68)
+                         + alpineDetailNormal(wp, wn, 0.065, 0.34);
 
         // 4. Wet Glacial Pebble Shoreline around Turquoise Lake & Valley River
         vec3 pebTex = sampleDualScale(uPebbleDiff, wp.xz * 0.14, 0.36);
         float wetMask = 1.0 - smoothstep(uWaterLevel - 0.2, uWaterLevel + 1.35, wp.y);
-        vec3 pebAlbedo = pebTex * mix(vec3(0.82, 0.84, 0.86), vec3(0.36, 0.42, 0.46), wetMask);
+        vec3 pebAlbedo = pebTex * mix(vec3(0.76, 0.78, 0.80), vec3(0.32, 0.38, 0.42), wetMask);
         float pebRough = mix(0.86, 0.30, wetMask);
-        vec2 pNor2 = (sampleDualScale(uPebbleNor, wp.xz * 0.14, 0.36).xy * 2.0 - 1.0) * 1.35;
+        vec2 pNor2 = (sampleDualScale(uPebbleNor, wp.xz * 0.14, 0.36).xy * 2.0 - 1.0) * 1.45;
         vec3 pebPerturb = vec3(pNor2.x, 0.0, pNor2.y);
 
         // --- Compute 4-Layer Splat Weights ---
-        // Slope > 28 deg: wn.y < cos(28 deg) = 0.8829 (modulated slightly by rock fracture noise)
-        float slopeCos = wn.y + (fineVar - 0.5) * 0.055;
-        float cliffSlopeW = 1.0 - smoothstep(0.79, 0.895, slopeCos);
-        // High altitude barren alpine rock zone above tree-line (> 185m)
-        float barrenRockW = smoothstep(168.0 + (macroVar - 0.5) * 32.0, 225.0, wp.y) * 0.84;
+        // Break up triangle-grid normal continuity with multi-scale FBM so rock/snow boundaries look jagged & natural
+        float wnYBroken = wn.y + (ridgeBreak - 0.5) * 0.15 + (patchVar - 0.5) * 0.075 + (fineVar - 0.5) * 0.035;
+        // Lowered cliff threshold: expose dark fractured granite starting at 20°-22° slope (cos(21°) = 0.9336)
+        float cliffSlopeW = 1.0 - smoothstep(0.840, 0.936, wnYBroken);
+        // Barren high alpine rock zone above tree-line (> 155m)
+        float barrenRockW = smoothstep(150.0 + (macroVar - 0.5) * 34.0, 208.0, wp.y) * 0.90;
         float cliffW = clamp(max(cliffSlopeW, barrenRockW), 0.0, 1.0);
 
         // Lakeshore & riverbank pebble beach band (only on gentle banks near waterLevel)
         float shoreBand = (1.0 - smoothstep(uWaterLevel + 0.6, uWaterLevel + 3.2 + patchVar * 1.2, wp.y))
-                        * smoothstep(0.76, 0.92, wn.y);
+                        * smoothstep(0.78, 0.92, wn.y);
 
-        // Snow > 205m on non-sheer faces (sharp transition so dark grey granite ribs slice cleanly through white snow!)
-        float snowElev = wp.y + (macroVar - 0.5) * 38.0 + (patchVar - 0.5) * 16.0;
+        // High-contrast snow > 205m sliced by dark granite rock ribs & ridged gullies (eliminates smooth white ripples!)
+        float snowElev = wp.y + (macroVar - 0.5) * 44.0 + (ridgeBreak - 0.5) * 34.0;
         float snowHeightW = smoothstep(192.0, 224.0, snowElev);
-        // Keep steep cliffs (> ~42 deg, wn.y < 0.74) dark exposed granite!
-        float snowLedgeMask = smoothstep(0.65, 0.79, wn.y + (fineVar - 0.5) * 0.08);
-        // Extra snow accumulation in high cirque gullies > 340m
-        float highGlacierBoost = smoothstep(325.0, 460.0, snowElev) * smoothstep(0.45, 0.64, wn.y);
+        // Keep steep rock faces & fractured gullies dark exposed granite contrasting crisply against snow!
+        float snowLedgeMask = smoothstep(0.72, 0.85, wnYBroken - (1.0 - rockGully) * 0.16);
+        float highGlacierBoost = smoothstep(355.0, 510.0, snowElev) * smoothstep(0.58, 0.75, wnYBroken - (1.0 - rockGully) * 0.14);
         float snowW = clamp(max(snowHeightW * snowLedgeMask, highGlacierBoost), 0.0, 1.0);
 
         vec3 finalAlbedo = mix(grassAlbedo, pebAlbedo, shoreBand);
@@ -996,11 +1034,14 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   const pineFoliageGeo = createMergedSpruceFoliageGeometry();
   const pineFoliageMat = new THREE.MeshStandardMaterial({
     map: spruceAlphaTex,
+    color: 0xe6f2dc,
+    emissive: 0x0d1c0a,
+    emissiveIntensity: 0.24,
     alphaTest: 0.42,
     side: THREE.DoubleSide,
-    roughness: 0.86,
+    roughness: 0.82,
     metalness: 0.02,
-    envMapIntensity: 0.5,
+    envMapIntensity: 0.75,
   });
 
   // 3D Roadside Grass & Alpine Daisies/Buttercups (17,500+ tufts with GPU wind sway & 74m cull!)

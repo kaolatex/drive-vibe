@@ -23,12 +23,12 @@ export type MapAtmosphereMode = 'default' | 'alpine';
 const ALPINE_HDRI_PATH = '/hdri/alpine_day.hdr';
 const ALPINE_DAY_FOG_COLOR = 0x9ed5ff;
 const ALPINE_DAY_FOG_DENSITY = 0.00016;
-const ALPINE_SUN_OFFSET: readonly [number, number, number] = [68, 86, 54];
-const ALPINE_SUN_COLOR = 0xfff8ec;
-const ALPINE_SUN_INTENSITY = 3.0;
+const ALPINE_SUN_OFFSET: readonly [number, number, number] = [106, 82, 74];
+const ALPINE_SUN_COLOR = 0xfff7ea;
+const ALPINE_SUN_INTENSITY = 3.25;
 const ALPINE_HEMI_SKY = 0x55aeff;
-const ALPINE_HEMI_GROUND = 0x4e6b38;
-const ALPINE_HEMI_INTENSITY = 0.95;
+const ALPINE_HEMI_GROUND = 0x3c542b;
+const ALPINE_HEMI_INTENSITY = 0.60;
 
 interface GraphicsQualityProfile {
   readonly maxPixelRatio: number;
@@ -76,7 +76,7 @@ function detectDefaultGraphicsQuality(): GraphicsQuality {
 
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
-const SHADOW_RANGE = 76;
+const SHADOW_RANGE = 148;
 
 interface CachedSky {
   background: THREE.Texture;
@@ -263,14 +263,14 @@ export class Scene {
     this.sunLight.castShadow = profile.shadowsEnabled;
     this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 360;
+    this.sunLight.shadow.camera.far = 480;
     this.sunLight.shadow.camera.left = -SHADOW_RANGE;
     this.sunLight.shadow.camera.right = SHADOW_RANGE;
     this.sunLight.shadow.camera.top = SHADOW_RANGE;
     this.sunLight.shadow.camera.bottom = -SHADOW_RANGE;
-    this.sunLight.shadow.bias = -0.00055;
-    this.sunLight.shadow.normalBias = 0.055;
-    this.sunLight.shadow.radius = 2.2;
+    this.sunLight.shadow.bias = -0.00032;
+    this.sunLight.shadow.normalBias = 0.032;
+    this.sunLight.shadow.radius = 2.0;
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
@@ -539,8 +539,8 @@ export class Scene {
     const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
     const u = this.gradePass.uniforms;
     u.uVignetteStrength.value = isAlpineDay ? 0.11 : preset.grade.vignette;
-    u.uContrast.value = isAlpineDay ? 1.09 : preset.grade.contrast;
-    u.uSaturation.value = isAlpineDay ? 1.18 : preset.grade.saturation;
+    u.uContrast.value = isAlpineDay ? 1.07 : preset.grade.contrast;
+    u.uSaturation.value = isAlpineDay ? 1.08 : preset.grade.saturation;
     (u.uShadowTint.value as THREE.Vector3).set(...preset.grade.shadowTint);
     (u.uHighlightTint.value as THREE.Vector3).set(...preset.grade.highlightTint);
   }

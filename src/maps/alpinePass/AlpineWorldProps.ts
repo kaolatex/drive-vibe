@@ -450,9 +450,9 @@ export function buildAlpineWorldProps(
   // Split into Near-Road shadow-casting hero trees vs Far mountain blanket (skips shadow pass outside 76m frustum!)
   type PineEntry = { x: number; y: number; z: number; yaw: number; scale: number; color: THREE.Color; nearRoad: boolean };
   const pines: PineEntry[] = [];
-  const darkSpruce = new THREE.Color(0x3a6432);
-  const midSpruce = new THREE.Color(0x56893e);
-  const sunnySpruce = new THREE.Color(0x74a84c);
+  const darkSpruce = new THREE.Color(0x528244);
+  const midSpruce = new THREE.Color(0x6da352);
+  const sunnySpruce = new THREE.Color(0x88be5c);
 
   const pushPine = (x: number, z: number, scaleMin: number, scaleMax: number): boolean => {
     if (layout.getWaterDepth(x, z) > -2.2) return false;
@@ -542,7 +542,7 @@ export function buildAlpineWorldProps(
   };
 
   mountPineBatch(pines.filter((p) => p.nearRoad), true);
-  mountPineBatch(pines.filter((p) => !p.nearRoad), false);
+  mountPineBatch(pines.filter((p) => !p.nearRoad), true);
 
   // --- 5. Shoreline, Glacial Riverbank & Cliffside Granite Boulders (~920 instances) ---
   const boulders: Array<{ x: number; y: number; z: number; yaw: number; sx: number; sy: number; sz: number; shade: number }> = [];
