@@ -381,23 +381,7 @@ function bootstrap(): void {
         smoothedFps = THREE.MathUtils.lerp(smoothedFps, 1 / dt, 0.12);
       }
       activeVehicle.update(dt);
-      worldManager.update(dt);
-
-      // Stream endless Alpine chunks & perform Floating Origin rebasing beyond 2,000 m
-      if (screenMode === 'playing' && worldManager.getActiveKind() === 'alpine') {
-        const curPos = activeVehicle.getPhysicsState().position;
-        worldManager.updateStreaming(
-          curPos,
-          (dx, dy, dz) => {
-            activeVehicle.shiftOrigin(dx, dy, dz);
-            camera.shiftOrigin(dx, dy, dz);
-            scene.updateShadowFocus(activeVehicle.getPhysicsState().position);
-          },
-          (updatedMapData) => {
-            minimap.setMapData(updatedMapData);
-          },
-        );
-      }
+      worldManager.update(dt, camera.camera.position);
 
       const camTarget = activeVehicle.getCameraTarget();
       const isAdmin = camera.isAdminMode();
@@ -489,8 +473,7 @@ function bootstrap(): void {
           textures: number;
           screenMode: ScreenMode;
           mapId: string;
-          alpineBiome: string | null;
-          alpineChunks: number;
+          alpineStats: ReturnType<typeof worldManager.getAlpineStats>;
           vehicleId: string;
           modelStatus: string;
           pos: { x: number; y: number; z: number };
@@ -537,8 +520,7 @@ function bootstrap(): void {
         textures: info.memory.textures,
         screenMode,
         mapId: selectedMapId,
-        alpineBiome: worldManager.getAlpineStats()?.biome ?? null,
-        alpineChunks: worldManager.getAlpineStats()?.chunks ?? 0,
+        alpineStats: worldManager.getAlpineStats(),
         vehicleId: activeVehicle.config.id,
         modelStatus: activeVehicle.getModelStatus(),
         pos: {

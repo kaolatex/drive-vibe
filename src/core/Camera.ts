@@ -132,7 +132,8 @@ export class Camera {
     const width = domElement.clientWidth || window.innerWidth;
     const height = domElement.clientHeight || window.innerHeight;
 
-    this.camera = new THREE.PerspectiveCamera(CHASE_BASE_FOV, width / height, 0.15, 1800);
+    this.camera = new THREE.PerspectiveCamera(CHASE_BASE_FOV, width / height, 0.25, 12000);
+    this.camera.layers.enable(1); // Layer 1 renders near micro-foliage & boulders (skipped by Water mirror pass)
     this.camera.position.set(0, CHASE_BASE_HEIGHT, CHASE_BASE_DISTANCE);
 
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
@@ -279,19 +280,19 @@ export class Camera {
       desiredFov = 42;
     } else if (this.lobbyScene === 'roundabout') {
       if (alpinePoses) {
-        // High sweeping aerial overview of the Swiss Alpine Pass hairpin stack & peaks
+        // High scenic aerial sweep framing Turquoise Oeschinensee Lake, Chalet Village & 1,350m Snow Massif
         const c = alpinePoses.overviewCenter;
-        const orbitAngle = -0.35 + Math.sin(this.titleClock * 0.1) * 0.35;
-        const radius = 340;
-        const height = c.y + 185 + Math.sin(this.titleClock * 0.14) * 14;
+        const orbitAngle = 0.18 + Math.sin(this.titleClock * 0.09) * 0.32;
+        const radius = 520;
+        const height = c.y + 165 + Math.sin(this.titleClock * 0.13) * 14;
 
         this.desiredPos.set(
           c.x + Math.sin(orbitAngle) * radius,
           height,
           c.z + Math.cos(orbitAngle) * radius,
         );
-        this.desiredLookAt.set(c.x, c.y + 18, c.z - 40);
-        desiredFov = 50;
+        this.desiredLookAt.set(c.x - 35, c.y - 22, c.z - 85);
+        desiredFov = 52;
       } else {
         // Wide elevated aerial sweep centered over Bangsaen Roundabout & beachfront plazas
         const centerX = landmarkPos ? landmarkPos.x - 16 : 114;

@@ -296,7 +296,9 @@ export class Minimap {
       ctx.fill();
     }
 
-    ctx.fillStyle = '#0b0f16';
+    ctx.fillStyle = '#090d14';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.lineWidth = 1.4;
     for (const poly of data.waters) {
       if (poly.length < 3) continue;
       ctx.beginPath();
@@ -304,6 +306,7 @@ export class Minimap {
       for (let i = 1; i < poly.length; i++) ctx.lineTo(toX(poly[i][0]), toY(poly[i][1]));
       ctx.closePath();
       ctx.fill();
+      ctx.stroke();
     }
 
     // 4. Roads sorted by hierarchy so major highways sit crisply on top

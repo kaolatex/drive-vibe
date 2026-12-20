@@ -77,29 +77,15 @@ export class WorldManager {
     return built.lobbyPoses;
   }
 
-  /** Streams endless Alpine chunks and triggers Floating Origin rebasing when far from (0,0,0). */
-  public updateStreaming(
-    vehiclePos: { x: number; y: number; z: number },
-    onOriginShift: (dx: number, dy: number, dz: number) => void,
-    onMinimapDataChanged: (data: OsmMapData) => void,
-  ): void {
-    if (!this.activeAlpineWorld) return;
-    this.activeAlpineWorld.updateStreaming(
-      vehiclePos as import('three').Vector3,
-      onOriginShift,
-      (data) => {
-        this.activeMapData = data;
-        onMinimapDataChanged(data);
-      },
-    );
-  }
-
-  public getAlpineStats(): { biome: string; chunks: number } | null {
-    if (!this.activeAlpineWorld) return null;
-    return {
-      biome: this.activeAlpineWorld.getCurrentBiome(),
-      chunks: this.activeAlpineWorld.getActiveChunkCount(),
-    };
+  public getAlpineStats(): {
+    roadKm: number;
+    pines: number;
+    grassTufts: number;
+    wildflowers: number;
+    chalets: number;
+    boulders: number;
+  } | null {
+    return this.activeAlpineWorld?.stats ?? null;
   }
 
   /**
@@ -171,9 +157,9 @@ export class WorldManager {
     this.status = 'fallback-grid';
   }
 
-  public update(dt: number): void {
+  public update(dt: number, cameraPos?: import('three').Vector3): void {
     this.activeOsmWorld?.update(dt);
-    this.activeAlpineWorld?.update(dt);
+    this.activeAlpineWorld?.update(dt, cameraPos);
   }
 
   /** Syncs shaders and lighting-dependent world materials to the active LightingPreset. */

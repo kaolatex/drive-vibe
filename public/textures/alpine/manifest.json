@@ -1,12 +1,27 @@
 {
-  "fetchedAt": "2026-12-20T11:02:47.023Z",
-  "source": "Poly Haven (CC0)",
+  "fetchedAt": "2026-12-20T11:24:10.752Z",
+  "source": "Poly Haven (CC0 2K PBR)",
   "textures": {
-    "grass": "grass_ground",
-    "cliff": "cliff_side",
-    "snow": "snow_04",
-    "asphalt": "asphalt_02"
+    "grass": {
+      "id": "leafy_grass",
+      "resolution": "2k"
+    },
+    "cliff": {
+      "id": "marble_cliff_02",
+      "resolution": "2k"
+    },
+    "snow": {
+      "id": "snow_04",
+      "resolution": "2k"
+    },
+    "asphalt": {
+      "id": "asphalt_02",
+      "resolution": "2k"
+    },
+    "pebble": {
+      "id": "dry_river_pebbles",
+      "resolution": "2k"
+    }
   },
-  "hdri": "alps_field",
-  "rockModel": null
+  "environmentHdriOnly": "kloofendal_48d_partly_cloudy_puresky"
 }

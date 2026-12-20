@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
@@ -21,8 +21,14 @@ export type GraphicsQuality = 'low' | 'med' | 'high';
 export type MapAtmosphereMode = 'default' | 'alpine';
 
 const ALPINE_HDRI_PATH = '/hdri/alpine_day.hdr';
-const ALPINE_DAY_FOG_COLOR = 0xb8d4ea;
-const ALPINE_DAY_FOG_DENSITY = 0.00055;
+const ALPINE_DAY_FOG_COLOR = 0x9ed5ff;
+const ALPINE_DAY_FOG_DENSITY = 0.00016;
+const ALPINE_SUN_OFFSET: readonly [number, number, number] = [68, 86, 54];
+const ALPINE_SUN_COLOR = 0xfff8ec;
+const ALPINE_SUN_INTENSITY = 3.0;
+const ALPINE_HEMI_SKY = 0x55aeff;
+const ALPINE_HEMI_GROUND = 0x4e6b38;
+const ALPINE_HEMI_INTENSITY = 0.95;
 
 interface GraphicsQualityProfile {
   readonly maxPixelRatio: number;
@@ -54,7 +60,7 @@ const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
     maxPixelRatio: 2.0,
     renderScale: 1.0,
     shadowsEnabled: true,
-    shadowMapSize: 2048,
+    shadowMapSize: 4096,
     bloomEnabled: true,
     msaaSamples: 4,
   },
@@ -70,7 +76,7 @@ function detectDefaultGraphicsQuality(): GraphicsQuality {
 
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
-const SHADOW_RANGE = 62;
+const SHADOW_RANGE = 76;
 
 interface CachedSky {
   background: THREE.Texture;
@@ -159,7 +165,7 @@ export class Scene {
 
   private readonly pmremGenerator: THREE.PMREMGenerator;
   private readonly textureLoader = new THREE.TextureLoader();
-  private readonly rgbeLoader = new RGBELoader();
+  private readonly rgbeLoader = new HDRLoader();
   private atmosphereMode: MapAtmosphereMode = 'default';
   private alpineHdriCache: CachedSky | null = null;
   private alpineHdriInFlight = false;
@@ -211,7 +217,7 @@ export class Scene {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.activePreset.exposure;
     this.renderer.shadowMap.enabled = profile.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     container.appendChild(this.renderer.domElement);
@@ -219,10 +225,21 @@ export class Scene {
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     this.pmremGenerator.compileEquirectangularShader();
 
-    // Physical Three.js `Sky` addon fallback (rendered while HDRI loads or if any `.hdr` is missing)
+    // Physical Three.js `Sky` addon fallback (clamped <= 1.35 nits so sky NEVER triggers white UnrealBloom!)
     this.fallbackSky = new Sky();
     this.fallbackSky.scale.setScalar(10000);
     this.fallbackSky.name = 'ProceduralSkyFallback';
+    this.fallbackSky.material.fragmentShader = this.fallbackSky.material.fragmentShader.replace(
+      'gl_FragColor = vec4( texColor, 1.0 );',
+      /* glsl */ `
+      // Preserve rich Swiss postcard azure blue in linear RGB (sRGB #0A70CE zenith -> #4BA3EB horizon)
+      float skyElev = clamp( direction.y, 0.0, 1.0 );
+      vec3 swissAzure = mix( vec3( 0.065, 0.34, 0.78 ), vec3( 0.004, 0.145, 0.58 ), pow( skyElev, 0.52 ) );
+      texColor = mix( min( texColor, vec3( 1.05 ) ), swissAzure, 0.76 );
+      gl_FragColor = vec4( min( texColor, vec3( 1.15 ) ), 1.0 );
+      `,
+    );
+    this.fallbackSky.material.needsUpdate = true;
     this.scene.add(this.fallbackSky);
 
     this.skyBakeScene = new THREE.Scene();
@@ -246,14 +263,14 @@ export class Scene {
     this.sunLight.castShadow = profile.shadowsEnabled;
     this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     this.sunLight.shadow.camera.near = 4;
-    this.sunLight.shadow.camera.far = 280;
+    this.sunLight.shadow.camera.far = 360;
     this.sunLight.shadow.camera.left = -SHADOW_RANGE;
     this.sunLight.shadow.camera.right = SHADOW_RANGE;
     this.sunLight.shadow.camera.top = SHADOW_RANGE;
     this.sunLight.shadow.camera.bottom = -SHADOW_RANGE;
-    this.sunLight.shadow.bias = -0.00022;
-    this.sunLight.shadow.normalBias = 0.024;
-    this.sunLight.shadow.radius = 2.6;
+    this.sunLight.shadow.bias = -0.00055;
+    this.sunLight.shadow.normalBias = 0.055;
+    this.sunLight.shadow.radius = 2.2;
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
@@ -329,31 +346,30 @@ export class Scene {
     const preset = LIGHTING_PRESETS[presetId];
     this.activePreset = preset;
 
-    this.activeSunOffset.set(...preset.sunOffset);
-    this.sunLight.color.setHex(preset.sunColor);
-    this.sunLight.intensity = preset.sunIntensity;
+    const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
+
+    this.activeSunOffset.set(...(isAlpineDay ? ALPINE_SUN_OFFSET : preset.sunOffset));
+    this.sunLight.color.setHex(isAlpineDay ? ALPINE_SUN_COLOR : preset.sunColor);
+    this.sunLight.intensity = isAlpineDay ? ALPINE_SUN_INTENSITY : preset.sunIntensity;
     this.sunLight.position.set(
       this.sunTarget.position.x + this.activeSunOffset.x,
-      this.activeSunOffset.y,
+      this.sunTarget.position.y + this.activeSunOffset.y,
       this.sunTarget.position.z + this.activeSunOffset.z,
     );
 
-    this.hemiLight.color.setHex(preset.hemiSkyColor);
-    this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
-    this.hemiLight.intensity = preset.hemiIntensity;
-
-    const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
+    this.hemiLight.color.setHex(isAlpineDay ? ALPINE_HEMI_SKY : preset.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(isAlpineDay ? ALPINE_HEMI_GROUND : preset.hemiGroundColor);
+    this.hemiLight.intensity = isAlpineDay ? ALPINE_HEMI_INTENSITY : preset.hemiIntensity;
 
     this.fog.color.setHex(isAlpineDay ? ALPINE_DAY_FOG_COLOR : preset.fogColor);
     this.fog.density = isAlpineDay ? ALPINE_DAY_FOG_DENSITY : preset.fogDensity;
 
-    this.sunLight.intensity = isAlpineDay ? 1.8 : preset.sunIntensity;
-    this.renderer.toneMappingExposure = isAlpineDay ? 0.92 : preset.exposure;
+    this.renderer.toneMappingExposure = isAlpineDay ? 0.94 : preset.exposure;
 
     if (this.bloomPass) {
       this.bloomPass.strength = isAlpineDay ? 0.14 : preset.bloom.strength;
-      this.bloomPass.radius = isAlpineDay ? 0.24 : preset.bloom.radius;
-      this.bloomPass.threshold = isAlpineDay ? 1.75 : preset.bloom.threshold;
+      this.bloomPass.radius = isAlpineDay ? 0.26 : preset.bloom.radius;
+      this.bloomPass.threshold = isAlpineDay ? 1.85 : preset.bloom.threshold;
     }
 
     if (this.gradePass) {
@@ -403,6 +419,7 @@ export class Scene {
       snapY + this.activeSunOffset.y,
       snapZ + this.activeSunOffset.z,
     );
+    this.fallbackSky.position.set(snapX, 0, snapZ);
   }
 
   public resize(width: number, height: number): void {
@@ -519,34 +536,46 @@ export class Scene {
 
   private syncGradePassUniforms(preset: LightingPreset): void {
     if (!this.gradePass) return;
+    const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
     const u = this.gradePass.uniforms;
-    u.uVignetteStrength.value = preset.grade.vignette;
-    u.uContrast.value = preset.grade.contrast;
-    u.uSaturation.value = preset.grade.saturation;
+    u.uVignetteStrength.value = isAlpineDay ? 0.11 : preset.grade.vignette;
+    u.uContrast.value = isAlpineDay ? 1.09 : preset.grade.contrast;
+    u.uSaturation.value = isAlpineDay ? 1.18 : preset.grade.saturation;
     (u.uShadowTint.value as THREE.Vector3).set(...preset.grade.shadowTint);
     (u.uHighlightTint.value as THREE.Vector3).set(...preset.grade.highlightTint);
   }
 
   private applySkyAndEnvironment(preset: LightingPreset): void {
-    // Alpine Pass Day mode prioritizes `/hdri/alpine_day.hdr`, falling back to our crisp
-    // bloom-safe 4K sRGB day sky texture (never the blinding HDR procedural Sky sun disc!)
-    if (this.atmosphereMode === 'alpine' && preset.id === 'day') {
-      if (this.alpineHdriCache) {
-        this.mountCachedSky(this.alpineHdriCache, preset, 0.92, 0.88);
-        return;
+    // Swiss Alpine Pass ALWAYS uses crisp `THREE.Sky` as visual sky background (NEVER an HDRI with ground/roads!).
+    // Optional pure-sky HDRI is applied strictly to `scene.environment` for vehicle reflections ONLY.
+    if (this.atmosphereMode === 'alpine') {
+      const isDay = preset.id === 'day';
+      this.applySwissProceduralSky(
+        isDay
+          ? {
+              sunOffset: ALPINE_SUN_OFFSET,
+              turbidity: 1.8,
+              rayleigh: 2.2,
+              mieCoefficient: 0.004,
+              mieDirectionalG: 0.72,
+            }
+          : {
+              sunOffset: preset.sunOffset,
+              turbidity: preset.skyShader.turbidity,
+              rayleigh: preset.skyShader.rayleigh,
+              mieCoefficient: preset.skyShader.mieCoefficient,
+              mieDirectionalG: preset.skyShader.mieDirectionalG,
+            },
+      );
+
+      if (isDay) {
+        if (this.alpineHdriCache) {
+          this.scene.environment = this.alpineHdriCache.envTarget.texture;
+          this.scene.environmentIntensity = 0.92;
+        } else if (!this.alpineHdriFailed && !this.alpineHdriInFlight) {
+          this.loadAlpineHdri(preset);
+        }
       }
-      if (!this.alpineHdriFailed && !this.alpineHdriInFlight) {
-        this.loadAlpineHdri(preset);
-      }
-      const dayCached = this.skyCache.get('day');
-      if (dayCached) {
-        this.mountCachedSky(dayCached, preset, 0.95, 0.9);
-        return;
-      }
-      if (!this.skyFailed.has('day') && !this.skyInFlight.has('day')) {
-        this.loadPresetSkyTexture(preset);
-      }
-      this.applyProceduralSkyFallback(preset);
       return;
     }
 
@@ -562,6 +591,42 @@ export class Scene {
     if (!this.skyFailed.has(preset.id) && !this.skyInFlight.has(preset.id)) {
       this.loadPresetSkyTexture(preset);
     }
+  }
+
+  private applySwissProceduralSky(cfg: {
+    sunOffset: readonly [number, number, number];
+    turbidity: number;
+    rayleigh: number;
+    mieCoefficient: number;
+    mieDirectionalG: number;
+  }): void {
+    const sunPosScaled = new THREE.Vector3(...cfg.sunOffset).normalize().multiplyScalar(450000);
+
+    const configure = (skyObj: Sky): void => {
+      const u = skyObj.material.uniforms;
+      u.turbidity.value = cfg.turbidity;
+      u.rayleigh.value = cfg.rayleigh;
+      u.mieCoefficient.value = cfg.mieCoefficient;
+      u.mieDirectionalG.value = cfg.mieDirectionalG;
+      if (u.showSunDisc) {
+        u.showSunDisc.value = 0.00025;
+      }
+      (u.sunPosition.value as THREE.Vector3).copy(sunPosScaled);
+    };
+
+    configure(this.fallbackSky);
+    configure(this.skyBakeMesh);
+
+    const nextEnvTarget = this.pmremGenerator.fromScene(this.skyBakeScene);
+    if (this.fallbackEnvTarget) {
+      this.fallbackEnvTarget.dispose();
+    }
+    this.fallbackEnvTarget = nextEnvTarget;
+
+    this.fallbackSky.visible = true;
+    this.scene.background = null; // Strict ban: NEVER set HDRI as scene.background on Alpine Pass!
+    this.scene.environment = nextEnvTarget.texture;
+    this.scene.environmentIntensity = 0.92;
   }
 
   private loadAlpineHdri(preset: LightingPreset): void {
@@ -603,7 +668,12 @@ export class Scene {
         const envTarget = this.pmremGenerator.fromEquirectangular(hdrTex);
         this.alpineHdriCache = { background: hdrTex, envTarget };
         if (this.atmosphereMode === 'alpine' && this.activePreset.id === 'day') {
-          this.mountCachedSky(this.alpineHdriCache, preset, 0.92, 0.88);
+          // Strict rule: apply HDRI ONLY to `scene.environment` for vehicle reflections, NEVER `scene.background`!
+          this.scene.background = null;
+          this.fallbackSky.visible = true;
+          this.scene.environment = envTarget.texture;
+          this.scene.environmentIntensity = 0.92;
+          void preset;
         }
       })
       .catch(() => {
@@ -690,6 +760,9 @@ export class Scene {
       uniforms.rayleigh.value = Math.min(preset.skyShader.rayleigh, 1.8);
       uniforms.mieCoefficient.value = Math.min(preset.skyShader.mieCoefficient, 0.002);
       uniforms.mieDirectionalG.value = Math.min(preset.skyShader.mieDirectionalG, 0.72);
+      if (uniforms.showSunDisc) {
+        uniforms.showSunDisc.value = 0.00035;
+      }
       (uniforms.sunPosition.value as THREE.Vector3).copy(sunDir);
     };
 

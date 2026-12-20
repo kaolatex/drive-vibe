@@ -1,19 +1,22 @@
 import type * as THREE from 'three';
 
-export type AlpineBiome = 'valley' | 'gorge' | 'hairpin' | 'summit';
-
-export const ALPINE_STREAM_CONFIG = {
-  roadWidth: 11.4,
-  chunkLengthMeters: 300,
-  samplesPerChunk: 56,
-  chunksAhead: 6,
-  chunksBehind: 2,
-  floatingOriginRadius: 2000,
-  terrainHalfWidthLeft: 145,
-  terrainHalfWidthRight: 145,
-  terrainCrossSegments: 28,
-  retainingWallDepth: 28,
-  guardrailCurvatureThreshold: 0.0068,
+/**
+ * Swiss Alpine Valley (Lauterbrunnen / Oeschinensee / Lake Brienz) configuration.
+ * 4,500m x 4,500m 360-degree enclosed alpine basin with 1,800m x 1,800m high-detail inner zone.
+ */
+export const ALPINE_VALLEY_CONFIG = {
+  worldSize: 4500,
+  innerHighResSize: 1800,
+  gridSegments: 328,
+  waterLevel: 18.0,
+  roadWidth: 11.2,
+  shoulderBlendWidth: 34.0,
+  roadSamples: 1200,
+  guardrailCurvatureThreshold: 0.0075,
+  pineCountTarget: 3800,
+  grassTuftCountTarget: 14500,
+  wildflowerCountTarget: 3200,
+  chaletCountTarget: 26,
 } as const;
 
 export const ALPINE_TEX_PATHS = {
@@ -29,59 +32,32 @@ export const ALPINE_TEX_PATHS = {
   asphaltDiff: '/textures/alpine/asphalt_diff.jpg',
   asphaltNor: '/textures/alpine/asphalt_nor.jpg',
   asphaltRough: '/textures/alpine/asphalt_rough.jpg',
+  pebbleDiff: '/textures/alpine/pebble_diff.jpg',
+  pebbleNor: '/textures/alpine/pebble_nor.jpg',
+  pebbleRough: '/textures/alpine/pebble_rough.jpg',
 } as const;
 
 export const ALPINE_ASSETS = {
   hdriPath: '/hdri/alpine_day.hdr',
-  alpineRockGlb: '/models/alpine/alpine_rock.glb',
 } as const;
 
+export type AlpineZone = 'lakeshore' | 'village' | 'hairpins';
+
 export interface RoadSample {
-  /** Global arc length in meters from world start (used for seamless UV & noise continuity) */
+  index: number;
   arcDistance: number;
-  /** Current world-space position (rebased cleanly by Floating Origin) */
   x: number;
   y: number;
   z: number;
-  /** Unit 3D forward tangent */
   tx: number;
   ty: number;
   tz: number;
-  /** Unit horizontal right vector */
   rx: number;
   rz: number;
-  /** Signed curvature in 1/m (+left, -right) */
   curvature: number;
-  /** Drive Vibe heading (0 = -Z, +turns left) */
   heading: number;
-  /** Longitudinal grade dy / dh */
   slope: number;
-  /** Active biome at this sample */
-  biome: AlpineBiome;
-  /** Continuous blend weights (0..1) for smooth biome terrain transitions across seams */
-  valleyWeight: number;
-  gorgeWeight: number;
-  hairpinWeight: number;
-  summitWeight: number;
-  /** Which side rises steeply in gorge sections (+1 right cliff, -1 left cliff) */
-  cliffSide: -1 | 1;
-}
-
-export interface ChunkBoundaryState {
-  chunkIndex: number;
-  arcDistance: number;
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  curvature: number;
-  slope: number;
-  biome: AlpineBiome;
-  cliffSide: -1 | 1;
-  biomeChunksRemaining: number;
-  /** Absolute world origin shift accumulated so height/noise stay seamless across Floating Origin rebases */
-  worldNoiseOffsetX: number;
-  worldNoiseOffsetZ: number;
+  zone: AlpineZone;
 }
 
 export interface GroundSample {
@@ -91,7 +67,15 @@ export interface GroundSample {
   nz: number;
   onRoad: boolean;
   distanceToRoad: number;
-  biome: AlpineBiome;
+  /** Signed lateral distance from road centerline (+right, -left) */
+  signedLateral: number;
+  /** Road centerline X/Z/heading for invisible boundary collider clamping */
+  roadX: number;
+  roadY: number;
+  roadZ: number;
+  roadRx: number;
+  roadRz: number;
+  maxSafeLateral: number;
 }
 
 export interface AlpineLobbyPoses {

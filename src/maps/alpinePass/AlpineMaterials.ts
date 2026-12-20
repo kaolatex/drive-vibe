@@ -1,10 +1,9 @@
 import * as THREE from 'three';
-import type { LightingPreset } from '../../core/LightingPresets';
 import { fbm2D } from './noise';
-import { ALPINE_TEX_PATHS } from './types';
+import { ALPINE_TEX_PATHS, ALPINE_VALLEY_CONFIG } from './types';
 
-export interface AlpineSharedAssets {
-  terrainMat: THREE.ShaderMaterial;
+export interface AlpineMaterialBundle {
+  terrainMat: THREE.MeshStandardMaterial;
   roadMat: THREE.MeshStandardMaterial;
   wallMat: THREE.MeshStandardMaterial;
   railMat: THREE.MeshStandardMaterial;
@@ -13,36 +12,82 @@ export interface AlpineSharedAssets {
   chevronMat: THREE.MeshStandardMaterial;
   pineTrunkGeo: THREE.BufferGeometry;
   pineTrunkMat: THREE.MeshStandardMaterial;
-  pineBoughGeo: THREE.BufferGeometry;
-  pineBoughMat: THREE.MeshStandardMaterial;
+  pineFoliageGeo: THREE.BufferGeometry;
+  pineFoliageMat: THREE.MeshStandardMaterial;
+  grassTuftGeo: THREE.BufferGeometry;
+  grassTuftMat: THREE.MeshStandardMaterial;
+  wildflowerGeo: THREE.BufferGeometry;
+  wildflowerMat: THREE.MeshStandardMaterial;
   rockGeo: THREE.BufferGeometry;
   rockMat: THREE.MeshStandardMaterial;
-  railGeo: THREE.BufferGeometry;
-  postGeo: THREE.BufferGeometry;
-  delineatorGeo: THREE.BufferGeometry;
-  chevronGeo: THREE.BufferGeometry;
-  /** Shifts shader world-coordinate reference during Floating Origin rebasing so textures never slide. */
-  addWorldOffset: (dx: number, dy: number, dz: number) => void;
-  /** Syncs sun direction/color, hemisphere fill, and fog cleanly with active LightingPreset. */
-  syncLighting: (preset: LightingPreset, isAlpineDay: boolean) => void;
+  chaletStoneMat: THREE.MeshStandardMaterial;
+  chaletTimberMat: THREE.MeshStandardMaterial;
+  chaletRoofMat: THREE.MeshStandardMaterial;
+  chaletWindowMat: THREE.MeshStandardMaterial;
+  fenceWoodMat: THREE.MeshStandardMaterial;
+  waterNormalsTex: THREE.DataTexture;
+  updateTime: (elapsedSec: number) => void;
   dispose: () => void;
 }
 
-function createPlaceholderTex(r: number, g: number, b: number, isSrgb: boolean): THREE.DataTexture {
-  const data = new Uint8Array([r, g, b, 255]);
-  const tex = new THREE.DataTexture(data, 1, 1);
-  tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+/**
+ * Generates a tileable 256x256 multi-wave normal map DataTexture for `THREE.Water`
+ * producing crisp glacial lake ripples without external network dependencies.
+ */
+function createSeamlessWaterNormalsTexture(): THREE.DataTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const tau = Math.PI * 2;
+
+  const waveHeight = (u: number, v: number): number => {
+    return (
+      Math.sin(u * tau * 3 + v * tau * 2) * 0.30 +
+      Math.cos(u * tau * 5 - v * tau * 4 + 1.1) * 0.22 +
+      Math.sin(u * tau * 9 + v * tau * 7 + 2.4) * 0.14 +
+      Math.cos(u * tau * 14 - v * tau * 11 + 0.7) * 0.08 +
+      Math.sin(u * tau * 21 + v * tau * 17) * 0.05
+    );
+  };
+
+  const eps = 1 / size;
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const hL = waveHeight(u - eps, v);
+      const hR = waveHeight(u + eps, v);
+      const hD = waveHeight(u, v - eps);
+      const hU = waveHeight(u, v + eps);
+
+      const dx = (hL - hR) * 2.4;
+      const dy = (hD - hU) * 2.4;
+      const dz = 1.0;
+      const len = Math.hypot(dx, dy, dz) || 1;
+
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(((dx / len) * 0.5 + 0.5) * 255);
+      data[idx + 1] = Math.round(((dy / len) * 0.5 + 0.5) * 255);
+      data[idx + 2] = Math.round(((dz / len) * 0.5 + 0.5) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.colorSpace = THREE.NoColorSpace;
   tex.needsUpdate = true;
   return tex;
 }
 
 /**
- * Generates a crisp high-res alpha-tested spruce needle branch bough texture
- * (woody twigs + radiating dark spruce needles + sunlit tips) for realistic trees at low draw calls.
+ * High-detail 512x512 Alpha-Cutout Norway Spruce Branch & Needle Texture:
+ * Features feathery layered pine needles with open airy gaps for realistic alphaTest foliage.
  */
-function createPineBoughAlphaTexture(): THREE.CanvasTexture {
+function createSpruceFoliageAlphaTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -52,71 +97,364 @@ function createPineBoughAlphaTexture(): THREE.CanvasTexture {
 
   const cx = size * 0.5;
   const cy = size * 0.5;
-
-  let seed = 91823;
+  let seed = 77321;
   const rand = (): number => {
     seed = (seed * 16807) % 2147483647;
     return (seed - 1) / 2147483646;
   };
 
-  // Draw 11 radial drooping spruce boughs with irregular jagged needle silhouettes
-  const branches = 11;
-  for (let b = 0; b < branches; b++) {
-    const baseAngle = (b / branches) * Math.PI * 2 + (rand() - 0.5) * 0.24;
-    const len = size * (0.37 + rand() * 0.11);
+  // 14 main radiating spruce boughs with sub-branchlets & individual needle clusters
+  const boughs = 14;
+  for (let b = 0; b < boughs; b++) {
+    const angle = (b / boughs) * Math.PI * 2 + (rand() - 0.5) * 0.22;
+    const maxR = size * (0.38 + rand() * 0.1);
 
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.rotate(baseAngle);
+    ctx.rotate(angle);
 
-    // Sub-twigs & dense spruce needles
-    for (let s = 18; s < len; s += 5) {
-      const progress = s / len;
-      const spread = (1 - progress * 0.72) * 58 * (0.72 + rand() * 0.55);
-      const needleCount = 5;
-      for (let k = 0; k < needleCount; k++) {
-        const side = k % 2 === 0 ? 1 : -1;
-        const nLen = spread * (0.45 + rand() * 0.6);
-        const ny = side * nLen;
-        const nx = s + nLen * 0.42;
+    for (let r = 14; r < maxR; r += 4.2) {
+      const t = r / maxR;
+      const spread = (1 - t * 0.68) * 54 * (0.7 + rand() * 0.55);
 
-        const g = Math.floor(54 + progress * 34 + rand() * 24);
-        const r = Math.floor(24 + progress * 22 + rand() * 12);
-        const bl = Math.floor(24 + progress * 14 + rand() * 12);
-        ctx.strokeStyle = `rgba(${r},${g},${bl},1)`;
-        ctx.lineWidth = 4.5 + (1 - progress) * 4.0;
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(s, 0);
-        ctx.lineTo(nx, ny);
-        ctx.stroke();
+      for (let side of [-1, 1] as const) {
+        // Sub-twig shooting outward at ~38 degrees
+        const subLen = spread * (0.55 + rand() * 0.55);
+        const ex = r + subLen * 0.58;
+        const ey = side * subLen;
+
+        // Draw dense pine needle fan along sub-twig
+        for (let n = 0; n < 5; n++) {
+          const nf = n / 4;
+          const sx = r + (ex - r) * nf;
+          const sy = ey * nf;
+          const nAng = side * (0.55 + rand() * 0.65);
+          const nLen = (11 + (1 - t) * 10) * (0.75 + rand() * 0.5);
+
+          const green = Math.floor(72 + t * 48 + rand() * 26);
+          const red = Math.floor(32 + t * 34 + rand() * 14);
+          const blue = Math.floor(24 + t * 18 + rand() * 12);
+          ctx.strokeStyle = `rgba(${red},${green},${blue},1)`;
+          ctx.lineWidth = 2.6 + (1 - t) * 1.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + Math.cos(nAng) * nLen, sy + Math.sin(nAng) * nLen);
+          ctx.stroke();
+        }
       }
     }
 
-    // Center woody branch rib
-    ctx.strokeStyle = 'rgb(52, 39, 27)';
-    ctx.lineWidth = 5;
+    // Woody dark brown twig spine
+    ctx.strokeStyle = 'rgb(62, 43, 28)';
+    ctx.lineWidth = 3.6;
     ctx.beginPath();
     ctx.moveTo(0, 0);
-    ctx.lineTo(len * 0.85, 0);
+    ctx.lineTo(maxR * 0.82, 0);
     ctx.stroke();
-
     ctx.restore();
   }
 
-  // Soft dense center crown cluster so top-down never shows empty hole
-  const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, 62);
-  grad.addColorStop(0, 'rgba(28, 52, 30, 1)');
-  grad.addColorStop(1, 'rgba(38, 68, 36, 0)');
-  ctx.fillStyle = grad;
+  // Dense core needle cluster around trunk attachment
+  const core = ctx.createRadialGradient(cx, cy, 8, cx, cy, 68);
+  core.addColorStop(0, 'rgba(32, 64, 28, 1)');
+  core.addColorStop(0.75, 'rgba(42, 82, 32, 0.95)');
+  core.addColorStop(1, 'rgba(46, 88, 34, 0)');
+  ctx.fillStyle = core;
   ctx.beginPath();
-  ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+  ctx.arc(cx, cy, 68, 0, Math.PI * 2);
   ctx.fill();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Builds a complete single-draw-call Norway Spruce Crown BufferGeometry:
+ * Combines 12 closely overlapping drooping scalloped conical bough tiers + 2 crossed vertical
+ * interior foliage branch cards so bare trunk poles NEVER peek through empty horizontal gaps!
+ */
+function createMergedSpruceFoliageGeometry(): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const tiers = 12;
+  const radialSegs = 8;
+
+  for (let t = 0; t < tiers; t++) {
+    const tf = t / (tiers - 1); // 0 bottom -> 1 top
+    const yBase = 1.65 + tf * 8.9;
+    const radius = 3.45 * Math.pow(1 - tf * 0.82, 0.92) + 0.34;
+    const droop = 1.65 * (1 - tf * 0.42);
+    const rotOffset = t * 0.97;
+
+    const centerIdx = positions.length / 3;
+    positions.push(0, yBase + droop * 0.62, 0);
+    normals.push(0, 1, 0);
+    uvs.push(0.5, 0.5);
+
+    for (let s = 0; s <= radialSegs; s++) {
+      const ang = (s / radialSegs) * Math.PI * 2 + rotOffset;
+      const scallop = s % 2 === 0 ? 1.0 : 0.82;
+      const r = radius * scallop;
+      const vx = Math.cos(ang) * r;
+      const vz = Math.sin(ang) * r;
+      const vy = yBase - droop * scallop * 0.58;
+
+      positions.push(vx, vy, vz);
+
+      const nx = Math.cos(ang) * 0.64;
+      const ny = 0.76;
+      const nz = Math.sin(ang) * 0.64;
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      normals.push(nx / nLen, ny / nLen, nz / nLen);
+
+      uvs.push(0.5 + Math.cos(ang) * 0.48 * scallop, 0.5 + Math.sin(ang) * 0.48 * scallop);
+    }
+
+    for (let s = 0; s < radialSegs; s++) {
+      indices.push(centerIdx, centerIdx + 1 + s + 1, centerIdx + 1 + s);
+    }
+  }
+
+  // 2 crossed vertical tapered spruce core cards to completely hide interior trunk gaps from side views
+  for (let c = 0; c < 2; c++) {
+    const ang = (c * Math.PI) * 0.5 + 0.35;
+    const dx = Math.cos(ang);
+    const dz = Math.sin(ang);
+    const wBot = 2.15;
+    const wTop = 0.42;
+    const base = positions.length / 3;
+
+    positions.push(-dx * wBot, 1.5, -dz * wBot);
+    positions.push(dx * wBot, 1.5, dz * wBot);
+    positions.push(dx * wTop, 10.6, dz * wTop);
+    positions.push(-dx * wTop, 10.6, -dz * wTop);
+
+    normals.push(-dx * 0.4, 0.91, -dz * 0.4);
+    normals.push(dx * 0.4, 0.91, dz * 0.4);
+    normals.push(dx * 0.3, 0.95, dz * 0.3);
+    normals.push(-dx * 0.3, 0.95, -dz * 0.3);
+
+    uvs.push(0.08, 0.15, 0.92, 0.15, 0.65, 0.88, 0.35, 0.88);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  // Pointed Swiss spruce leader crown tip
+  const spireBaseY = 9.9;
+  const spireTipY = 12.2;
+  const spireR = 0.85;
+  const tipIdx = positions.length / 3;
+  positions.push(0, spireTipY, 0);
+  normals.push(0, 1, 0);
+  uvs.push(0.5, 0.5);
+
+  for (let s = 0; s <= 6; s++) {
+    const ang = (s / 6) * Math.PI * 2;
+    positions.push(Math.cos(ang) * spireR, spireBaseY, Math.sin(ang) * spireR);
+    normals.push(Math.cos(ang) * 0.55, 0.83, Math.sin(ang) * 0.55);
+    uvs.push(0.5 + Math.cos(ang) * 0.42, 0.5 + Math.sin(ang) * 0.42);
+  }
+  for (let s = 0; s < 6; s++) {
+    indices.push(tipIdx, tipIdx + 1 + s + 1, tipIdx + 1 + s);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+/**
+ * High-res 3D Grass Blade Tuft Alpha-Cutout Texture (lush yellow-green Swiss meadow blades).
+ */
+function createGrassBladeAlphaTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  let seed = 31415;
+  const rand = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  for (let i = 0; i < 26; i++) {
+    const bx = 20 + rand() * (w - 40);
+    const lean = (rand() - 0.5) * 62;
+    const bh = h * (0.48 + rand() * 0.46);
+    const bw = 6 + rand() * 5.5;
+
+    const grad = ctx.createLinearGradient(bx, h, bx + lean, h - bh);
+    grad.addColorStop(0, 'rgb(52, 98, 28)');
+    grad.addColorStop(0.55, 'rgb(104, 168, 48)');
+    grad.addColorStop(1, 'rgb(156, 208, 72)');
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(bx - bw * 0.5, h);
+    ctx.quadraticCurveTo(bx + lean * 0.35 - bw * 0.25, h - bh * 0.55, bx + lean, h - bh);
+    ctx.quadraticCurveTo(bx + lean * 0.35 + bw * 0.35, h - bh * 0.55, bx + bw * 0.5, h);
+    ctx.closePath();
+    ctx.fill();
+  }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Alpine Wildflower (White Swiss Daisies & Golden Buttercups) Alpha-Cutout Texture.
+ */
+function createWildflowerAlphaTexture(): THREE.CanvasTexture {
+  const w = 256;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, w, h);
+
+  let seed = 55109;
+  const rand = (): number => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  // Thin green stems & leaves
+  for (let i = 0; i < 16; i++) {
+    const bx = 28 + rand() * (w - 56);
+    const tx = bx + (rand() - 0.5) * 44;
+    const ty = h - h * (0.45 + rand() * 0.38);
+    ctx.strokeStyle = 'rgb(76, 138, 38)';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.moveTo(bx, h);
+    ctx.quadraticCurveTo((bx + tx) * 0.5, (h + ty) * 0.5, tx, ty);
+    ctx.stroke();
+
+    // Draw crisp white alpine daisy blossom or golden buttercup at stem tip
+    if (i < 11) {
+      const isDaisy = i % 3 !== 0;
+      const petals = isDaisy ? 9 : 6;
+      const pR = isDaisy ? 14 + rand() * 5 : 10 + rand() * 4;
+      ctx.fillStyle = isDaisy ? 'rgb(248, 250, 252)' : 'rgb(248, 206, 46)';
+      for (let p = 0; p < petals; p++) {
+        const ang = (p / petals) * Math.PI * 2;
+        ctx.beginPath();
+        ctx.ellipse(
+          tx + Math.cos(ang) * pR * 0.55,
+          ty + Math.sin(ang) * pR * 0.55,
+          pR * 0.52,
+          pR * 0.28,
+          ang,
+          0,
+          Math.PI * 2,
+        );
+        ctx.fill();
+      }
+      ctx.fillStyle = isDaisy ? 'rgb(242, 188, 34)' : 'rgb(214, 132, 18)';
+      ctx.beginPath();
+      ctx.arc(tx, ty, pR * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * 3-card star-crossed grass/flower tuft geometry with upward normals (`0, 1, 0`)
+ * so tufts blend seamlessly into the sunlit meadow with zero dark shading seams.
+ */
+function createCrossedTuftGeometry(width: number, height: number): THREE.BufferGeometry {
+  const pos: number[] = [];
+  const norm: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+
+  for (let c = 0; c < 3; c++) {
+    const ang = (c / 3) * Math.PI;
+    const dx = Math.cos(ang) * width * 0.5;
+    const dz = Math.sin(ang) * width * 0.5;
+    const base = pos.length / 3;
+
+    pos.push(-dx, -0.05, -dz);
+    pos.push(dx, -0.05, dz);
+    pos.push(dx, height, dz);
+    pos.push(-dx, height, -dz);
+
+    for (let k = 0; k < 4; k++) norm.push(0, 1, 0);
+    uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
+    idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  return geo;
+}
+
+function attachWindSwayAndDistanceCull(
+  mat: THREE.MeshStandardMaterial,
+  timeUniform: { value: number },
+  maxRadiusMeters = 74.0,
+): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uWindTime = timeUniform;
+    shader.uniforms.uCullRadius = { value: maxRadiusMeters };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform float uWindTime;
+        uniform float uCullRadius;
+        `,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          vec3 instWorld = ( modelMatrix * instanceMatrix * vec4( 0.0, 0.0, 0.0, 1.0 ) ).xyz;
+          float distToCam = distance( cameraPosition.xz, instWorld.xz );
+          float fadeScale = 1.0 - smoothstep( uCullRadius * 0.76, uCullRadius, distToCam );
+          if ( fadeScale <= 0.002 ) {
+            transformed = vec3( 0.0 );
+          } else {
+            transformed *= fadeScale;
+            float tipMask = clamp( uv.y, 0.0, 1.0 );
+            float breeze = sin( uWindTime * 2.15 + instWorld.x * 0.24 + instWorld.z * 0.19 )
+                         + 0.45 * cos( uWindTime * 3.4 - instWorld.z * 0.31 );
+            float bend = breeze * 0.11 * tipMask * tipMask;
+            transformed.x += bend;
+            transformed.z += bend * 0.65;
+          }
+        #endif
+        `,
+      );
+  };
+  mat.customProgramCacheKey = () => `alpine-wind-tuft-${maxRadiusMeters}`;
 }
 
 function createRoadMarkingsCanvas(
@@ -131,50 +469,45 @@ function createRoadMarkingsCanvas(
   const ctx = canvas.getContext('2d')!;
 
   if (baseImage) {
-    // Tile real Poly Haven `asphalt_02` seamlessly across road width & length
     ctx.drawImage(baseImage, 0, 0, w, h);
-    // Deepen slightly to rich alpine dark tarmac contrast
-    ctx.fillStyle = 'rgba(18, 22, 28, 0.24)';
+    ctx.fillStyle = 'rgba(20, 23, 28, 0.18)';
     ctx.fillRect(0, 0, w, h);
   } else {
-    ctx.fillStyle = '#33363c';
+    ctx.fillStyle = '#34383f';
     ctx.fillRect(0, 0, w, h);
   }
 
-  // Subtle darkened tire track lanes
-  const drawTrack = (cx: number): void => {
-    const grad = ctx.createLinearGradient(cx - 72, 0, cx + 72, 0);
-    grad.addColorStop(0, 'rgba(12, 14, 18, 0)');
-    grad.addColorStop(0.5, 'rgba(12, 14, 18, 0.26)');
-    grad.addColorStop(1, 'rgba(12, 14, 18, 0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(cx - 72, 0, 144, h);
-  };
-  drawTrack(w * 0.23);
-  drawTrack(w * 0.36);
-  drawTrack(w * 0.64);
-  drawTrack(w * 0.77);
+  // Subtle gravel blend along the 4% outer bevel skirts so asphalt melts into hillside grass/pebbles
+  const leftSkirt = ctx.createLinearGradient(0, 0, 72, 0);
+  leftSkirt.addColorStop(0, 'rgba(98, 102, 92, 0.85)');
+  leftSkirt.addColorStop(1, 'rgba(98, 102, 92, 0)');
+  ctx.fillStyle = leftSkirt;
+  ctx.fillRect(0, 0, 72, h);
 
-  // Subtle gravelly shoulder fade along outer edges
-  const leftFade = ctx.createLinearGradient(0, 0, 68, 0);
-  leftFade.addColorStop(0, 'rgba(104, 102, 96, 0.48)');
-  leftFade.addColorStop(1, 'rgba(104, 102, 96, 0)');
-  ctx.fillStyle = leftFade;
-  ctx.fillRect(0, 0, 68, h);
+  const rightSkirt = ctx.createLinearGradient(w, 0, w - 72, 0);
+  rightSkirt.addColorStop(0, 'rgba(98, 102, 92, 0.85)');
+  rightSkirt.addColorStop(1, 'rgba(98, 102, 92, 0)');
+  ctx.fillStyle = rightSkirt;
+  ctx.fillRect(w - 72, 0, 72, h);
 
-  const rightFade = ctx.createLinearGradient(w, 0, w - 68, 0);
-  rightFade.addColorStop(0, 'rgba(104, 102, 96, 0.48)');
-  rightFade.addColorStop(1, 'rgba(104, 102, 96, 0)');
-  ctx.fillStyle = rightFade;
-  ctx.fillRect(w - 68, 0, 68, h);
+  // Subtle tire wear tracks
+  for (const frac of [0.24, 0.36, 0.64, 0.76]) {
+    const cx = w * frac;
+    const tr = ctx.createLinearGradient(cx - 64, 0, cx + 64, 0);
+    tr.addColorStop(0, 'rgba(12, 14, 18, 0)');
+    tr.addColorStop(0.5, 'rgba(12, 14, 18, 0.22)');
+    tr.addColorStop(1, 'rgba(12, 14, 18, 0)');
+    ctx.fillStyle = tr;
+    ctx.fillRect(cx - 64, 0, 128, h);
+  }
 
-  // Crisp solid white edge lines
-  ctx.fillStyle = 'rgba(240, 243, 247, 0.92)';
-  ctx.fillRect(68, 0, 22, h);
-  ctx.fillRect(w - 90, 0, 22, h);
+  // Solid crisp Swiss white edge lines
+  ctx.fillStyle = 'rgba(244, 247, 250, 0.94)';
+  ctx.fillRect(78, 0, 20, h);
+  ctx.fillRect(w - 98, 0, 20, h);
 
-  // Crisp dashed yellow alpine center line
-  ctx.fillStyle = 'rgba(238, 192, 68, 0.95)';
+  // Dashed yellow alpine center divider
+  ctx.fillStyle = 'rgba(242, 196, 64, 0.95)';
   const dashes = 4;
   const step = h / dashes;
   for (let i = 0; i < dashes; i++) {
@@ -189,13 +522,85 @@ function createRoadMarkingsCanvas(
   return tex;
 }
 
+function createTimberPlankTexture(): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#4e311d';
+  ctx.fillRect(0, 0, size, size);
+
+  const planks = 10;
+  const ph = size / planks;
+  for (let i = 0; i < planks; i++) {
+    const shade = (i % 3) * 7 - 7;
+    ctx.fillStyle = `rgb(${82 + shade}, ${51 + shade}, ${31 + Math.floor(shade * 0.5)})`;
+    ctx.fillRect(0, i * ph + 1, size, ph - 2);
+    ctx.fillStyle = 'rgba(24, 14, 8, 0.55)';
+    ctx.fillRect(0, i * ph, size, 2);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createChaletWindowTexture(): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Crisp alpine white timber window frame
+  ctx.fillStyle = '#ece8e1';
+  ctx.fillRect(0, 0, size, size);
+
+  // Dark green traditional Swiss wooden shutters on left & right
+  ctx.fillStyle = '#24462c';
+  ctx.fillRect(2, 6, 22, size - 18);
+  ctx.fillRect(size - 24, 6, 22, size - 18);
+
+  // Warm sunlit cozy glass panes
+  const glass = ctx.createLinearGradient(28, 10, size - 28, size - 22);
+  glass.addColorStop(0, '#3a5874');
+  glass.addColorStop(0.55, '#24384c');
+  glass.addColorStop(1, '#5d4932');
+  ctx.fillStyle = glass;
+  ctx.fillRect(28, 10, size - 56, size - 28);
+
+  // Mullion crossbars
+  ctx.fillStyle = '#ece8e1';
+  ctx.fillRect(size / 2 - 3, 10, 6, size - 28);
+  ctx.fillRect(28, size / 2 - 4, size - 56, 5);
+
+  // Red geranium flowerbox along windowsill (classic Lauterbrunnen chalet touch!)
+  ctx.fillStyle = '#3b2415';
+  ctx.fillRect(22, size - 18, size - 44, 14);
+  ctx.fillStyle = '#2d5e24';
+  ctx.fillRect(24, size - 23, size - 48, 8);
+  ctx.fillStyle = '#d92b2b';
+  for (const fx of [32, 48, 64, 80, 94]) {
+    ctx.beginPath();
+    ctx.arc(fx, size - 22, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createChevronSignTexture(): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = '#f2f4f7';
+  ctx.fillStyle = '#f4f6f9';
   ctx.fillRect(0, 0, size, size);
   ctx.fillStyle = '#d32929';
   ctx.beginPath();
@@ -212,273 +617,301 @@ function createChevronSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Generates an organically displaced granite boulder mesh (subdivided icosahedron + FBM)
- * paired with real Poly Haven `cliff_side` PBR diffuse, normal, and roughness maps.
- */
-function createDisplacedBoulderGeometry(): THREE.BufferGeometry {
+function createDisplacedGraniteBoulderGeometry(): THREE.BufferGeometry {
   const geo = new THREE.IcosahedronGeometry(1.0, 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    const n1 = fbm2D(x * 1.45 + 3.1, z * 1.45 - y * 0.9, 3);
-    const n2 = fbm2D(y * 2.1 - x * 1.2, z * 2.2 + 5.7, 2);
-    const disp = 0.72 + n1 * 0.42 + (n2 - 0.5) * 0.16;
-    pos.setXYZ(i, x * disp * 1.15, y * disp * 0.74, z * disp * 0.98);
+    const n1 = fbm2D(x * 1.5 + 3.1, z * 1.5 - y * 0.9, 3);
+    const n2 = fbm2D(y * 2.2 - x * 1.3, z * 2.1 + 5.7, 2);
+    const disp = 0.7 + n1 * 0.44 + (n2 - 0.5) * 0.18;
+    pos.setXYZ(i, x * disp * 1.16, y * disp * 0.76, z * disp * 0.98);
   }
   geo.computeVertexNormals();
   return geo;
 }
 
 /**
- * Builds a subtly drooping radial cone disc for alpha-tested spruce pine bough tiers.
+ * Builds `MeshStandardMaterial` enhanced via `onBeforeCompile` with:
+ * - Triplanar 2K Cliff projection (zero UV stretching on vertical Lauterbrunnen granite walls)
+ * - Dual-scale Anti-Tiling UV blending (near + rotated far noise blend)
+ * - Strong 2.2x fractured rock normal mapping on steep cliffs (> 28 degrees)
+ * - 4-Layer Physical Biome Splatting (Sunlit Meadow Grass, >28° Granite Cliff, >260m High-Contrast Snow, Wet Pebble Shore)
+ * - Preserves full Three.js 4096x4096 PCFSoftShadowMap, PBR IBL, ACES tonemapping & FogExp2!
  */
-function createPineBoughGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.ConeGeometry(3.15, 2.1, 9, 1, true);
-  // Fuller drooping spruce boughs so trees read lush from chase & aerial angles
-  geo.translate(0, -0.55, 0);
-  return geo;
-}
-
-/**
- * Custom WebGL Triplanar Multi-Texture PBR Terrain Splatting Shader:
- * - Blends real Poly Haven `grass_ground`, `cliff_side`, and `snow_04` textures
- * - Triplanar cliff mapping prevents ANY vertical UV stretching on sheer gorge walls
- * - Dual-scale rotated UV breaking eliminates visible tile repetition across kilometers
- * - Real normal perturbation + roughness-weighted specular + dynamic FogExp2 + Floating Origin UV stability
- */
-function createTriplanarTerrainMaterial(
-  textures: {
-    grassDiff: THREE.Texture;
-    grassNor: THREE.Texture;
-    grassRough: THREE.Texture;
-    cliffDiff: THREE.Texture;
-    cliffNor: THREE.Texture;
-    cliffRough: THREE.Texture;
-    snowDiff: THREE.Texture;
-    snowNor: THREE.Texture;
-    snowRough: THREE.Texture;
-  },
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uGrassDiff: { value: textures.grassDiff },
-      uGrassNor: { value: textures.grassNor },
-      uGrassRough: { value: textures.grassRough },
-      uCliffDiff: { value: textures.cliffDiff },
-      uCliffNor: { value: textures.cliffNor },
-      uCliffRough: { value: textures.cliffRough },
-      uSnowDiff: { value: textures.snowDiff },
-      uSnowNor: { value: textures.snowNor },
-      uSnowRough: { value: textures.snowRough },
-      uWorldOffset: { value: new THREE.Vector3(0, 0, 0) },
-      uSunDir: { value: new THREE.Vector3(51, 72, 48).normalize() },
-      uSunColor: { value: new THREE.Color(0xfff5e0).multiplyScalar(1.85) },
-      uHemiSky: { value: new THREE.Color(0x8cc8ff) },
-      uHemiGround: { value: new THREE.Color(0xc2a178) },
-      uHemiIntensity: { value: 0.85 },
-      uFogColor: { value: new THREE.Color(0xb8d4ea) },
-      uFogDensity: { value: 0.00055 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vFogDepth;
-
-      void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPos = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vec4 mvPos = viewMatrix * worldPos;
-        vFogDepth = -mvPos.z;
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform sampler2D uGrassDiff;
-      uniform sampler2D uGrassNor;
-      uniform sampler2D uGrassRough;
-      uniform sampler2D uCliffDiff;
-      uniform sampler2D uCliffNor;
-      uniform sampler2D uCliffRough;
-      uniform sampler2D uSnowDiff;
-      uniform sampler2D uSnowNor;
-      uniform sampler2D uSnowRough;
-
-      uniform vec3 uWorldOffset;
-      uniform vec3 uSunDir;
-      uniform vec3 uSunColor;
-      uniform vec3 uHemiSky;
-      uniform vec3 uHemiGround;
-      uniform float uHemiIntensity;
-      uniform vec3 uFogColor;
-      uniform float uFogDensity;
-
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      varying float vFogDepth;
-
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float noise2D(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float a = hash21(i);
-        float b = hash21(i + vec2(1.0, 0.0));
-        float c = hash21(i + vec2(0.0, 1.0));
-        float d = hash21(i + vec2(1.0, 1.0));
-        return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
-      }
-
-      // Rotated dual-scale sampling breaks up repetitive UV tiling cleanly
-      vec3 sampleBreak(sampler2D tex, vec2 uv) {
-        vec3 s1 = texture2D(tex, uv).rgb;
-        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-        vec3 s2 = texture2D(tex, rot * uv * 0.43 + vec2(11.3, 4.7)).rgb;
-        float m = noise2D(uv * 0.16);
-        return mix(s1, s2, smoothstep(0.2, 0.8, m) * 0.65);
-      }
-
-      vec3 triplanarColor(sampler2D tex, vec3 pos, vec3 blend, float scale) {
-        vec3 x = sampleBreak(tex, pos.zy * scale);
-        vec3 y = sampleBreak(tex, pos.xz * scale);
-        vec3 z = sampleBreak(tex, pos.xy * scale);
-        return x * blend.x + y * blend.y + z * blend.z;
-      }
-
-      float triplanarScalar(sampler2D tex, vec3 pos, vec3 blend, float scale) {
-        float x = sampleBreak(tex, pos.zy * scale).r;
-        float y = sampleBreak(tex, pos.xz * scale).r;
-        float z = sampleBreak(tex, pos.xy * scale).r;
-        return x * blend.x + y * blend.y + z * blend.z;
-      }
-
-      void main() {
-        vec3 n = normalize(vWorldNormal);
-        vec3 absPos = vWorldPos + uWorldOffset;
-        vec3 tri = pow(abs(n), vec3(4.0));
-        tri /= (tri.x + tri.y + tri.z + 1e-5);
-
-        float slope = 1.0 - clamp(n.y, 0.0, 1.0);
-        float macroNoise = noise2D(absPos.xz * 0.011);
-        float medNoise = noise2D(absPos.xz * 0.036 + vec2(7.1, 2.3));
-
-        // Sample all 3 real Poly Haven PBR materials with natural tiling scales
-        vec3 grassCol = sampleBreak(uGrassDiff, absPos.xz * 0.052);
-        vec3 grassNor = sampleBreak(uGrassNor, absPos.xz * 0.052) * 2.0 - 1.0;
-        float grassRgh = sampleBreak(uGrassRough, absPos.xz * 0.052).r;
-
-        vec3 cliffCol = triplanarColor(uCliffDiff, absPos, tri, 0.032);
-        vec3 cliffNor = triplanarColor(uCliffNor, absPos, tri, 0.032) * 2.0 - 1.0;
-        float cliffRgh = triplanarScalar(uCliffRough, absPos, tri, 0.032);
-
-        vec3 snowCol = sampleBreak(uSnowDiff, absPos.xz * 0.038);
-        vec3 snowNor = sampleBreak(uSnowNor, absPos.xz * 0.038) * 2.0 - 1.0;
-        float snowRgh = sampleBreak(uSnowRough, absPos.xz * 0.038).r;
-
-        // Grade into authentic Swiss Alps palette: lush emerald grass, cool grey granite, crisp glacier snow
-        grassCol *= mix(vec3(0.58, 0.88, 0.48), vec3(0.84, 1.02, 0.62), macroNoise);
-        float cliffLuma = dot(cliffCol, vec3(0.299, 0.587, 0.114));
-        cliffCol = mix(vec3(cliffLuma), cliffCol, 0.24) * mix(vec3(0.68, 0.72, 0.79), vec3(0.96, 0.98, 1.04), medNoise);
-        snowCol = mix(snowCol, vec3(0.92, 0.96, 1.0), 0.32);
-
-        // Height + Slope Splatting Weights
-        float rockBySlope = smoothstep(0.12, 0.3, slope + (medNoise - 0.5) * 0.07);
-        float rockByHeight = smoothstep(78.0, 132.0, vWorldPos.y) * 0.4;
-        float rockW = clamp(max(rockBySlope, rockByHeight), 0.0, 1.0);
-
-        float snowNoise = (macroNoise - 0.5) * 20.0 + (medNoise - 0.5) * 8.0;
-        float snowHeight = smoothstep(82.0 + snowNoise, 114.0 + snowNoise, vWorldPos.y);
-        float snowSlopeAllow = 1.0 - smoothstep(0.26, 0.52, slope);
-        float snowW = clamp(snowHeight * snowSlopeAllow, 0.0, 1.0);
-
-        vec3 albedo = mix(grassCol, cliffCol, rockW);
-        albedo = mix(albedo, snowCol, snowW);
-
-        vec3 detNor = mix(grassNor, cliffNor, rockW);
-        detNor = mix(detNor, snowNor, snowW);
-        float roughness = mix(grassRgh, cliffRgh, rockW);
-        roughness = clamp(mix(roughness, snowRgh, snowW), 0.45, 0.98);
-
-        // Perturb surface normal with real PBR normal map detail
-        vec3 litN = normalize(n + vec3(detNor.x, 0.0, detNor.y) * mix(0.45, 0.75, rockW));
-
-        // Direct sunlight + Hemisphere sky/ground bounce + subtle roughness-gated spec
-        vec3 lightDir = normalize(uSunDir);
-        float ndl = max(dot(litN, lightDir), 0.0);
-        vec3 viewDir = normalize(cameraPosition - vWorldPos);
-        vec3 halfVec = normalize(lightDir + viewDir);
-        float specPow = mix(48.0, 6.0, roughness);
-        float specStrength = mix(0.22, 0.03, roughness) * (1.0 + snowW * 0.6);
-        float spec = pow(max(dot(litN, halfVec), 0.0), specPow) * specStrength * ndl;
-
-        vec3 hemi = mix(uHemiGround, uHemiSky, clamp(litN.y * 0.5 + 0.5, 0.0, 1.0)) * uHemiIntensity;
-        vec3 col = albedo * (hemi + uSunColor * ndl * 0.72) + uSunColor * spec * 0.35;
-
-        // Atmospheric Exponential Fog (matches Scene FogExp2 exactly)
-        float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
-        col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
+function createOnBeforeCompileTerrainMaterial(textures: {
+  grassDiff: THREE.Texture;
+  grassNor: THREE.Texture;
+  grassRough: THREE.Texture;
+  cliffDiff: THREE.Texture;
+  cliffNor: THREE.Texture;
+  cliffRough: THREE.Texture;
+  snowDiff: THREE.Texture;
+  snowNor: THREE.Texture;
+  snowRough: THREE.Texture;
+  pebbleDiff: THREE.Texture;
+  pebbleNor: THREE.Texture;
+  pebbleRough: THREE.Texture;
+}): THREE.MeshStandardMaterial {
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.9,
+    metalness: 0.02,
+    envMapIntensity: 0.55,
   });
+
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uGrassDiff = { value: textures.grassDiff };
+    shader.uniforms.uGrassNor = { value: textures.grassNor };
+    shader.uniforms.uGrassRough = { value: textures.grassRough };
+    shader.uniforms.uCliffDiff = { value: textures.cliffDiff };
+    shader.uniforms.uCliffNor = { value: textures.cliffNor };
+    shader.uniforms.uCliffRough = { value: textures.cliffRough };
+    shader.uniforms.uSnowDiff = { value: textures.snowDiff };
+    shader.uniforms.uSnowNor = { value: textures.snowNor };
+    shader.uniforms.uSnowRough = { value: textures.snowRough };
+    shader.uniforms.uPebbleDiff = { value: textures.pebbleDiff };
+    shader.uniforms.uPebbleNor = { value: textures.pebbleNor };
+    shader.uniforms.uPebbleRough = { value: textures.pebbleRough };
+    shader.uniforms.uWaterLevel = { value: ALPINE_VALLEY_CONFIG.waterLevel };
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying vec3 vAlpineWorldPos;
+        varying vec3 vAlpineWorldNormal;
+        `,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        vAlpineWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+        vAlpineWorldNormal = normalize( mat3( modelMatrix ) * objectNormal );
+        `,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform sampler2D uGrassDiff;
+        uniform sampler2D uGrassNor;
+        uniform sampler2D uGrassRough;
+        uniform sampler2D uCliffDiff;
+        uniform sampler2D uCliffNor;
+        uniform sampler2D uCliffRough;
+        uniform sampler2D uSnowDiff;
+        uniform sampler2D uSnowNor;
+        uniform sampler2D uSnowRough;
+        uniform sampler2D uPebbleDiff;
+        uniform sampler2D uPebbleNor;
+        uniform sampler2D uPebbleRough;
+        uniform float uWaterLevel;
+
+        varying vec3 vAlpineWorldPos;
+        varying vec3 vAlpineWorldNormal;
+
+        float alpineHash(vec2 p) {
+          p = fract(p * vec2(127.1, 311.7));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float alpineNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(alpineHash(i), alpineHash(i + vec2(1.0, 0.0)), f.x),
+            mix(alpineHash(i + vec2(0.0, 1.0)), alpineHash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+
+        // Dual-Scale UV Blending (near detail + rotated macro scale) eliminates tiling repetition
+        vec3 sampleDualScale(sampler2D tex, vec2 uv, float macroRatio) {
+          vec3 nearS = texture2D(tex, uv).rgb;
+          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          vec3 farS = texture2D(tex, rot * uv * macroRatio + vec2(17.3, 9.1)).rgb;
+          float n = alpineNoise(uv * 0.14);
+          return mix(nearS, farS, smoothstep(0.22, 0.78, n) * 0.62);
+        }
+
+        vec3 sampleTriplanar(sampler2D tex, vec3 wp, vec3 triW, float scale) {
+          vec3 sx = sampleDualScale(tex, wp.zy * scale, 0.31);
+          vec3 sy = sampleDualScale(tex, wp.xz * scale, 0.31);
+          vec3 sz = sampleDualScale(tex, wp.xy * scale, 0.31);
+          return sx * triW.x + sy * triW.y + sz * triW.z;
+        }
+
+        // Unpacks Triplanar tangent normal maps into a crisp world-space normal perturbation
+        vec3 sampleTriplanarWorldNormal(sampler2D norTex, vec3 wp, vec3 wn, vec3 triW, float scale, float strength) {
+          vec2 tX = (sampleDualScale(norTex, wp.zy * scale, 0.31).xy * 2.0 - 1.0) * strength;
+          vec2 tY = (sampleDualScale(norTex, wp.xz * scale, 0.31).xy * 2.0 - 1.0) * strength;
+          vec2 tZ = (sampleDualScale(norTex, wp.xy * scale, 0.31).xy * 2.0 - 1.0) * strength;
+
+          vec3 nX = vec3(0.0, tX.y, tX.x);
+          vec3 nY = vec3(tY.x, 0.0, tY.y);
+          vec3 nZ = vec3(tZ.x, tZ.y, 0.0);
+          return (nX * triW.x + nY * triW.y + nZ * triW.z) - wn * dot(nX * triW.x + nY * triW.y + nZ * triW.z, wn);
+        }
+        `,
+      )
+      .replace(
+        '#include <map_fragment>',
+        /* glsl */ `
+        vec3 wn = normalize(vAlpineWorldNormal);
+        vec3 wp = vAlpineWorldPos;
+        vec3 triW = pow(abs(wn), vec3(4.2));
+        triW /= (triW.x + triW.y + triW.z + 1e-5);
+
+        float macroVar = alpineNoise(wp.xz * 0.0045);
+        float patchVar = alpineNoise(wp.xz * 0.022 + vec2(5.7, -3.4));
+        float fineVar  = alpineNoise(wp.xz * 0.085 - vec2(2.1, 8.9));
+
+        // 1. Sunlit Swiss Alpine Meadow Grass (#5CA32E - #8DC63F vibrant sunlit pasture tones)
+        vec3 grassTex = sampleDualScale(uGrassDiff, wp.xz * 0.065, 0.29);
+        float grassLuma = dot(grassTex, vec3(0.299, 0.587, 0.114));
+        vec3 meadowLush  = vec3(0.16, 0.43, 0.06); // Linear sRGB equivalent of rich emerald #5CA32E
+        vec3 meadowSunny = vec3(0.35, 0.62, 0.11); // Linear sRGB equivalent of warm sunlit #8DC63F
+        vec3 grassBase = mix(meadowLush, meadowSunny, smoothstep(0.22, 0.82, macroVar * 0.65 + patchVar * 0.35));
+        vec3 grassAlbedo = grassBase * (0.62 + grassLuma * 1.18);
+        float grassRough = clamp(sampleDualScale(uGrassRough, wp.xz * 0.065, 0.29).r, 0.62, 0.96);
+        vec2 gNor2 = (sampleDualScale(uGrassNor, wp.xz * 0.065, 0.29).xy * 2.0 - 1.0) * 0.75;
+        vec3 grassPerturb = vec3(gNor2.x, 0.0, gNor2.y);
+
+        // 2. Steep Fractured Swiss Granite Cliff Rock (> 28° slope => cos(28°) = 0.883, strong 2.2x NormalMap!)
+        vec3 cliffTex = sampleTriplanar(uCliffDiff, wp, triW, 0.024);
+        float cliffLuma = dot(cliffTex, vec3(0.299, 0.587, 0.114));
+        vec3 graniteDark = vec3(0.11, 0.125, 0.145);
+        vec3 graniteLight = vec3(0.32, 0.345, 0.38);
+        vec3 cliffAlbedo = mix(graniteDark, graniteLight, clamp(cliffLuma * 1.35 + (patchVar - 0.5) * 0.22, 0.0, 1.0));
+        float cliffRough = clamp(sampleTriplanar(uCliffRough, wp, triW, 0.024).r, 0.58, 0.96);
+        vec3 cliffPerturb = sampleTriplanarWorldNormal(uCliffNor, wp, wn, triW, 0.026, 2.2);
+
+        // 3. High-Contrast Alpine Glacier Snow (> 260m on non-sheer ledges/bowls, dark rock ribs exposed!)
+        vec3 snowTex = sampleDualScale(uSnowDiff, wp.xz * 0.042, 0.33);
+        vec3 snowAlbedo = mix(snowTex, vec3(0.88, 0.93, 0.98), 0.42);
+        float snowRough = clamp(sampleDualScale(uSnowRough, wp.xz * 0.042, 0.33).r * 0.85, 0.42, 0.82);
+        vec2 sNor2 = (sampleDualScale(uSnowNor, wp.xz * 0.042, 0.33).xy * 2.0 - 1.0) * 0.85;
+        vec3 snowPerturb = vec3(sNor2.x, 0.0, sNor2.y);
+
+        // 4. Wet Glacial Pebble Shoreline around Turquoise Lake & Valley River
+        vec3 pebTex = sampleDualScale(uPebbleDiff, wp.xz * 0.14, 0.36);
+        float wetMask = 1.0 - smoothstep(uWaterLevel - 0.2, uWaterLevel + 1.35, wp.y);
+        vec3 pebAlbedo = pebTex * mix(vec3(0.82, 0.84, 0.86), vec3(0.36, 0.42, 0.46), wetMask);
+        float pebRough = mix(0.86, 0.30, wetMask);
+        vec2 pNor2 = (sampleDualScale(uPebbleNor, wp.xz * 0.14, 0.36).xy * 2.0 - 1.0) * 1.35;
+        vec3 pebPerturb = vec3(pNor2.x, 0.0, pNor2.y);
+
+        // --- Compute 4-Layer Splat Weights ---
+        // Slope > 28 deg: wn.y < cos(28 deg) = 0.8829 (modulated slightly by rock fracture noise)
+        float slopeCos = wn.y + (fineVar - 0.5) * 0.055;
+        float cliffSlopeW = 1.0 - smoothstep(0.79, 0.895, slopeCos);
+        // High altitude barren alpine rock zone above tree-line (> 185m)
+        float barrenRockW = smoothstep(168.0 + (macroVar - 0.5) * 32.0, 225.0, wp.y) * 0.84;
+        float cliffW = clamp(max(cliffSlopeW, barrenRockW), 0.0, 1.0);
+
+        // Lakeshore & riverbank pebble beach band (only on gentle banks near waterLevel)
+        float shoreBand = (1.0 - smoothstep(uWaterLevel + 0.6, uWaterLevel + 3.2 + patchVar * 1.2, wp.y))
+                        * smoothstep(0.76, 0.92, wn.y);
+
+        // Snow > 205m on non-sheer faces (sharp transition so dark grey granite ribs slice cleanly through white snow!)
+        float snowElev = wp.y + (macroVar - 0.5) * 38.0 + (patchVar - 0.5) * 16.0;
+        float snowHeightW = smoothstep(192.0, 224.0, snowElev);
+        // Keep steep cliffs (> ~42 deg, wn.y < 0.74) dark exposed granite!
+        float snowLedgeMask = smoothstep(0.65, 0.79, wn.y + (fineVar - 0.5) * 0.08);
+        // Extra snow accumulation in high cirque gullies > 340m
+        float highGlacierBoost = smoothstep(325.0, 460.0, snowElev) * smoothstep(0.45, 0.64, wn.y);
+        float snowW = clamp(max(snowHeightW * snowLedgeMask, highGlacierBoost), 0.0, 1.0);
+
+        vec3 finalAlbedo = mix(grassAlbedo, pebAlbedo, shoreBand);
+        float finalRough = mix(grassRough, pebRough, shoreBand);
+        vec3 finalPerturb = mix(grassPerturb, pebPerturb, shoreBand);
+
+        finalAlbedo = mix(finalAlbedo, cliffAlbedo, cliffW);
+        finalRough = mix(finalRough, cliffRough, cliffW);
+        finalPerturb = mix(finalPerturb, cliffPerturb, cliffW);
+
+        finalAlbedo = mix(finalAlbedo, snowAlbedo, snowW);
+        float alpineRoughness = mix(finalRough, snowRough, snowW);
+        vec3 alpineWorldNormalPerturb = mix(finalPerturb, snowPerturb, snowW);
+
+        diffuseColor.rgb *= finalAlbedo;
+        `,
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        /* glsl */ `
+        float roughnessFactor = clamp( alpineRoughness, 0.24, 0.98 );
+        `,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        /* glsl */ `
+        #include <normal_fragment_maps>
+        vec3 alpineViewPerturb = ( viewMatrix * vec4( alpineWorldNormalPerturb, 0.0 ) ).xyz;
+        normal = normalize( normal + alpineViewPerturb );
+        `,
+      );
+  };
+
+  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v2';
+  return mat;
 }
 
-export function createAlpineSharedAssets(maxAnisotropy: number): AlpineSharedAssets {
+export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMaterialBundle {
   const loader = new THREE.TextureLoader();
   const disposables: Array<{ dispose: () => void }> = [];
+  const timeUniform = { value: 0 };
 
-  const loadTex = (
-    url: string,
-    isSrgb: boolean,
-    fallbackRgb: [number, number, number],
-  ): THREE.Texture => {
-    const tex = loader.load(url, (loaded) => {
-      loaded.needsUpdate = true;
-    }, undefined, () => {
-      console.warn(`[AlpinePass] Failed to load texture: ${url}`);
-    });
-    // Start cleanly without black flash
+  const load2KTiling = (url: string, isSrgb: boolean): THREE.Texture => {
+    const tex = loader.load(
+      url,
+      (loaded) => {
+        loaded.needsUpdate = true;
+      },
+      undefined,
+      () => {
+        console.warn(`[AlpinePass] Failed to load 2K texture: ${url}`);
+      },
+    );
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.colorSpace = isSrgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     tex.anisotropy = Math.min(8, maxAnisotropy);
-    // Keep reference to dispose cleanly
     disposables.push(tex);
-    void fallbackRgb;
     return tex;
   };
 
-  const grassDiff = loadTex(ALPINE_TEX_PATHS.grassDiff, true, [59, 94, 60]);
-  const grassNor = loadTex(ALPINE_TEX_PATHS.grassNor, false, [128, 128, 255]);
-  const grassRough = loadTex(ALPINE_TEX_PATHS.grassRough, false, [220, 220, 220]);
+  const grassDiff = load2KTiling(ALPINE_TEX_PATHS.grassDiff, true);
+  const grassNor = load2KTiling(ALPINE_TEX_PATHS.grassNor, false);
+  const grassRough = load2KTiling(ALPINE_TEX_PATHS.grassRough, false);
 
-  const cliffDiff = loadTex(ALPINE_TEX_PATHS.cliffDiff, true, [90, 94, 99]);
-  const cliffNor = loadTex(ALPINE_TEX_PATHS.cliffNor, false, [128, 128, 255]);
-  const cliffRough = loadTex(ALPINE_TEX_PATHS.cliffRough, false, [230, 230, 230]);
+  const cliffDiff = load2KTiling(ALPINE_TEX_PATHS.cliffDiff, true);
+  const cliffNor = load2KTiling(ALPINE_TEX_PATHS.cliffNor, false);
+  const cliffRough = load2KTiling(ALPINE_TEX_PATHS.cliffRough, false);
 
-  const snowDiff = loadTex(ALPINE_TEX_PATHS.snowDiff, true, [234, 242, 248]);
-  const snowNor = loadTex(ALPINE_TEX_PATHS.snowNor, false, [128, 128, 255]);
-  const snowRough = loadTex(ALPINE_TEX_PATHS.snowRough, false, [200, 200, 200]);
+  const snowDiff = load2KTiling(ALPINE_TEX_PATHS.snowDiff, true);
+  const snowNor = load2KTiling(ALPINE_TEX_PATHS.snowNor, false);
+  const snowRough = load2KTiling(ALPINE_TEX_PATHS.snowRough, false);
 
-  const asphaltNor = loadTex(ALPINE_TEX_PATHS.asphaltNor, false, [128, 128, 255]);
-  const asphaltRough = loadTex(ALPINE_TEX_PATHS.asphaltRough, false, [190, 190, 190]);
-  asphaltNor.wrapS = THREE.RepeatWrapping;
-  asphaltNor.wrapT = THREE.RepeatWrapping;
-  asphaltRough.wrapS = THREE.RepeatWrapping;
-  asphaltRough.wrapT = THREE.RepeatWrapping;
+  const pebbleDiff = load2KTiling(ALPINE_TEX_PATHS.pebbleDiff, true);
+  const pebbleNor = load2KTiling(ALPINE_TEX_PATHS.pebbleNor, false);
+  const pebbleRough = load2KTiling(ALPINE_TEX_PATHS.pebbleRough, false);
+
+  const asphaltNor = load2KTiling(ALPINE_TEX_PATHS.asphaltNor, false);
+  const asphaltRough = load2KTiling(ALPINE_TEX_PATHS.asphaltRough, false);
   asphaltNor.repeat.set(2, 1);
   asphaltRough.repeat.set(2, 1);
 
-  const terrainMat = createTriplanarTerrainMaterial({
+  const terrainMat = createOnBeforeCompileTerrainMaterial({
     grassDiff,
     grassNor,
     grassRough,
@@ -488,16 +921,19 @@ export function createAlpineSharedAssets(maxAnisotropy: number): AlpineSharedAss
     snowDiff,
     snowNor,
     snowRough,
+    pebbleDiff,
+    pebbleNor,
+    pebbleRough,
   });
 
-  // Start with crisp road markings canvas, then composite real Poly Haven `asphalt_02` image once ready
+  // 2K Asphalt Road Material
   let roadDiffuseTex = createRoadMarkingsCanvas(null, maxAnisotropy);
   const roadMat = new THREE.MeshStandardMaterial({
     map: roadDiffuseTex,
     normalMap: asphaltNor,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: asphaltRough,
-    roughness: 0.92,
+    roughness: 0.9,
     metalness: 0.04,
     envMapIntensity: 0.65,
   });
@@ -513,78 +949,129 @@ export function createAlpineSharedAssets(maxAnisotropy: number): AlpineSharedAss
   };
   asphaltImg.src = ALPINE_TEX_PATHS.asphaltDiff;
 
-  // Stone Retaining Wall material powered by real Poly Haven `cliff_side` PBR maps (cool granite masonry)
+  // Selective Cliff Stone Retaining Wall Material
   const wallMat = new THREE.MeshStandardMaterial({
     map: cliffDiff,
     normalMap: cliffNor,
-    normalScale: new THREE.Vector2(1.0, 1.0),
+    normalScale: new THREE.Vector2(1.4, 1.4),
     roughnessMap: cliffRough,
-    roughness: 0.94,
-    metalness: 0.04,
-    color: 0x8e959f,
+    roughness: 0.92,
+    metalness: 0.03,
+    color: 0x8f969e,
     side: THREE.DoubleSide,
   });
 
+  // Guardrails, Posts & Curve Chevrons
   const railMat = new THREE.MeshStandardMaterial({
-    color: 0xb4bcc6,
-    roughness: 0.42,
-    metalness: 0.68,
+    color: 0xbac2cc,
+    roughness: 0.38,
+    metalness: 0.72,
   });
   const postMat = new THREE.MeshStandardMaterial({
-    color: 0x6f7782,
-    roughness: 0.62,
+    color: 0x6c7480,
+    roughness: 0.6,
     metalness: 0.48,
   });
   const delineatorMat = new THREE.MeshStandardMaterial({
-    color: 0xf2f4f7,
-    roughness: 0.48,
+    color: 0xf4f6f9,
+    roughness: 0.45,
     metalness: 0.05,
   });
-
   const chevronTex = createChevronSignTexture();
   const chevronMat = new THREE.MeshStandardMaterial({
     map: chevronTex,
-    roughness: 0.42,
+    roughness: 0.4,
     metalness: 0.08,
   });
 
-  // Alpha-tested Multi-Tiered Spruce Pine Trees
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.18, 0.34, 4.6, 6);
+  // Multi-Tiered Alpha-Cutout Norway Spruce Pines (3,800+ instances!)
+  const pineTrunkGeo = new THREE.CylinderGeometry(0.14, 0.38, 8.8, 6);
+  pineTrunkGeo.translate(0, 4.4, 0);
   const pineTrunkMat = new THREE.MeshStandardMaterial({
-    color: 0x4b3828,
-    roughness: 0.94,
+    color: 0x453121,
+    roughness: 0.95,
   });
 
-  const boughAlphaTex = createPineBoughAlphaTexture();
-  const pineBoughGeo = createPineBoughGeometry();
-  const pineBoughMat = new THREE.MeshStandardMaterial({
-    map: boughAlphaTex,
+  const spruceAlphaTex = createSpruceFoliageAlphaTexture(maxAnisotropy);
+  const pineFoliageGeo = createMergedSpruceFoliageGeometry();
+  const pineFoliageMat = new THREE.MeshStandardMaterial({
+    map: spruceAlphaTex,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.86,
+    metalness: 0.02,
+    envMapIntensity: 0.5,
+  });
+
+  // 3D Roadside Grass & Alpine Daisies/Buttercups (17,500+ tufts with GPU wind sway & 74m cull!)
+  const grassBladeTex = createGrassBladeAlphaTexture();
+  const grassTuftGeo = createCrossedTuftGeometry(0.88, 0.62);
+  const grassTuftMat = new THREE.MeshStandardMaterial({
+    map: grassBladeTex,
     alphaTest: 0.38,
     side: THREE.DoubleSide,
     roughness: 0.88,
-    metalness: 0.02,
+    metalness: 0.0,
+    envMapIntensity: 0.45,
   });
+  attachWindSwayAndDistanceCull(grassTuftMat, timeUniform, 74.0);
 
-  // Displaced Granite Boulder powered by real Poly Haven `cliff_side` PBR maps (cool Swiss granite tint)
-  const rockGeo = createDisplacedBoulderGeometry();
+  const flowerTex = createWildflowerAlphaTexture();
+  const wildflowerGeo = createCrossedTuftGeometry(0.76, 0.58);
+  const wildflowerMat = new THREE.MeshStandardMaterial({
+    map: flowerTex,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.82,
+    metalness: 0.0,
+    envMapIntensity: 0.45,
+  });
+  attachWindSwayAndDistanceCull(wildflowerMat, timeUniform, 70.0);
+
+  // Displaced Granite Shoreline & Cliff Boulders
+  const rockGeo = createDisplacedGraniteBoulderGeometry();
   const rockMat = new THREE.MeshStandardMaterial({
     map: cliffDiff,
     normalMap: cliffNor,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.5, 1.5),
     roughnessMap: cliffRough,
-    roughness: 0.94,
-    metalness: 0.04,
-    color: 0x9aa2ae,
+    roughness: 0.92,
+    metalness: 0.03,
+    color: 0x9aa1aa,
   });
 
-  const railGeo = new THREE.BoxGeometry(0.16, 0.26, 1);
-  const postGeo = new THREE.BoxGeometry(0.12, 0.94, 0.12);
-  const delineatorGeo = new THREE.BoxGeometry(0.1, 0.96, 0.1);
-  const chevronGeo = new THREE.BoxGeometry(0.76, 0.76, 0.06);
+  // Swiss Chalet Village Materials
+  const chaletStoneMat = new THREE.MeshStandardMaterial({
+    map: cliffDiff,
+    normalMap: cliffNor,
+    roughness: 0.92,
+    color: 0xb5b8bc,
+  });
+  const timberPlankTex = createTimberPlankTexture();
+  const chaletTimberMat = new THREE.MeshStandardMaterial({
+    map: timberPlankTex,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const chaletRoofMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.84,
+    metalness: 0.05,
+  });
+  const chaletWindowTex = createChaletWindowTexture();
+  const chaletWindowMat = new THREE.MeshStandardMaterial({
+    map: chaletWindowTex,
+    roughness: 0.35,
+    metalness: 0.1,
+  });
+  const fenceWoodMat = new THREE.MeshStandardMaterial({
+    color: 0x6e533b,
+    roughness: 0.92,
+  });
 
-  const placeholderRef = createPlaceholderTex(128, 128, 128, true);
+  const waterNormalsTex = createSeamlessWaterNormalsTexture();
+
   disposables.push(
-    placeholderRef,
     terrainMat,
     roadMat,
     wallMat,
@@ -595,15 +1082,25 @@ export function createAlpineSharedAssets(maxAnisotropy: number): AlpineSharedAss
     chevronMat,
     pineTrunkGeo,
     pineTrunkMat,
-    boughAlphaTex,
-    pineBoughGeo,
-    pineBoughMat,
+    spruceAlphaTex,
+    pineFoliageGeo,
+    pineFoliageMat,
+    grassBladeTex,
+    grassTuftGeo,
+    grassTuftMat,
+    flowerTex,
+    wildflowerGeo,
+    wildflowerMat,
     rockGeo,
     rockMat,
-    railGeo,
-    postGeo,
-    delineatorGeo,
-    chevronGeo,
+    chaletStoneMat,
+    timberPlankTex,
+    chaletTimberMat,
+    chaletRoofMat,
+    chaletWindowTex,
+    chaletWindowMat,
+    fenceWoodMat,
+    waterNormalsTex,
   );
 
   return {
@@ -616,31 +1113,22 @@ export function createAlpineSharedAssets(maxAnisotropy: number): AlpineSharedAss
     chevronMat,
     pineTrunkGeo,
     pineTrunkMat,
-    pineBoughGeo,
-    pineBoughMat,
+    pineFoliageGeo,
+    pineFoliageMat,
+    grassTuftGeo,
+    grassTuftMat,
+    wildflowerGeo,
+    wildflowerMat,
     rockGeo,
     rockMat,
-    railGeo,
-    postGeo,
-    delineatorGeo,
-    chevronGeo,
-    addWorldOffset: (dx: number, dy: number, dz: number) => {
-      const off = terrainMat.uniforms.uWorldOffset.value as THREE.Vector3;
-      off.x += dx;
-      off.y += dy;
-      off.z += dz;
-    },
-    syncLighting: (preset: LightingPreset, isAlpineDay: boolean) => {
-      const u = terrainMat.uniforms;
-      (u.uSunDir.value as THREE.Vector3).set(...preset.sunOffset).normalize();
-      (u.uSunColor.value as THREE.Color)
-        .setHex(preset.sunColor)
-        .multiplyScalar(isAlpineDay ? 1.85 : preset.sunIntensity);
-      (u.uHemiSky.value as THREE.Color).setHex(preset.hemiSkyColor);
-      (u.uHemiGround.value as THREE.Color).setHex(preset.hemiGroundColor);
-      u.uHemiIntensity.value = preset.hemiIntensity;
-      (u.uFogColor.value as THREE.Color).setHex(isAlpineDay ? 0xb8d4ea : preset.fogColor);
-      u.uFogDensity.value = isAlpineDay ? 0.00055 : preset.fogDensity;
+    chaletStoneMat,
+    chaletTimberMat,
+    chaletRoofMat,
+    chaletWindowMat,
+    fenceWoodMat,
+    waterNormalsTex,
+    updateTime: (elapsedSec: number) => {
+      timeUniform.value = elapsedSec;
     },
     dispose: () => {
       roadDiffuseTex.dispose();

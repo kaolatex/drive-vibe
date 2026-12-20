@@ -27,8 +27,8 @@ export const MAP_CATALOG: readonly MapConfig[] = [
     status: 'live',
     statusLabel: 'LIVE',
     description:
-      'เส้นทางไต่เขาและโค้งหักศอกสไตล์ Furka / Susten Pass ท่ามกลางหุบเขาหญ้าเขียว ป่าสน และยอดเขาหิมะแอลป์ รองรับการขับขี่ขึ้น-ลงเนินจริง',
-    highlights: ['HAIRPIN TURNS', '3-LAYER DEPTH', 'GUARDRAILS', 'ALPINE PEAKS'],
+      'หุบเขาแอลป์ปิดล้อม 360° สไตล์ Lauterbrunnen & Oeschinensee ถนน Grand Scenic Loop ยาว 5.6 กม. เลียบทะเลสาบสีฟ้าเทอร์ควอยซ์ หมู่บ้านไม้ชาเลต์ ป่าสนทึบ และโค้งหักศอกไต่หน้าผาหินสู่ยอดเขาหิมะ',
+    highlights: ['TURQUOISE LAKE', 'CHALET VILLAGE', 'HAIRPIN CLIFFS', '5.6KM LOOP'],
     playable: true,
   },
   {

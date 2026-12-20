@@ -7,6 +7,12 @@ export interface GroundSurfaceSample {
   nx: number;
   ny: number;
   nz: number;
+  signedLateral?: number;
+  roadX?: number;
+  roadZ?: number;
+  roadRx?: number;
+  roadRz?: number;
+  maxSafeLateral?: number;
 }
 
 export type GroundHeightSampler = (
@@ -484,14 +490,49 @@ export class VehiclePhysics {
       WORLD_HALF_BOUND,
     );
 
-    // Follow 3D road/terrain elevation & surface normal smoothly on mountain passes
+    // Follow 3D road/terrain elevation, surface normal & invisible guardrail/lakeshore boundary collider
     if (this.groundSampler) {
-      const ground = this.groundSampler(
+      let ground = this.groundSampler(
         this.state.position.x,
         this.state.position.z,
         this.state.position.y,
       );
-      const yAlpha = 1 - Math.exp(-26 * dt);
+
+      // Invisible Boundary Collider: keep vehicle safely inside road/meadow corridor (never sink in lake or fall off cliff!)
+      if (
+        ground.maxSafeLateral !== undefined &&
+        ground.signedLateral !== undefined &&
+        ground.roadX !== undefined &&
+        ground.roadZ !== undefined &&
+        ground.roadRx !== undefined &&
+        ground.roadRz !== undefined &&
+        Math.abs(ground.signedLateral) > ground.maxSafeLateral
+      ) {
+        const clampedLat =
+          Math.sign(ground.signedLateral) * ground.maxSafeLateral;
+        this.state.position.x = ground.roadX + ground.roadRx * clampedLat;
+        this.state.position.z = ground.roadZ + ground.roadRz * clampedLat;
+
+        // Deflect outward lateral velocity along the guardrail barrier & bleed slight scrape energy
+        const outwardSign = Math.sign(ground.signedLateral);
+        const wallOutX = ground.roadRx * outwardSign;
+        const wallOutZ = ground.roadRz * outwardSign;
+        const vOut = this.state.velocity.x * wallOutX + this.state.velocity.z * wallOutZ;
+        if (vOut > 0) {
+          this.state.velocity.x -= wallOutX * vOut * 1.1;
+          this.state.velocity.z -= wallOutZ * vOut * 1.1;
+          forwardSpeed = this.state.velocity.x * newForwardX + this.state.velocity.z * newForwardZ;
+          lateralSpeed = this.state.velocity.x * newRightX + this.state.velocity.z * newRightZ;
+        }
+
+        ground = this.groundSampler(
+          this.state.position.x,
+          this.state.position.z,
+          this.state.position.y,
+        );
+      }
+
+      const yAlpha = 1 - Math.exp(-32 * dt);
       this.state.position.y = THREE.MathUtils.lerp(this.state.position.y, ground.height, yAlpha);
 
       const slopeFwd = -(ground.nx * newForwardX + ground.nz * newForwardZ) / Math.max(ground.ny, 0.25);
