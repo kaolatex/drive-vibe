@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import './style.css';
-import { Camera } from './core/Camera';
+import { Camera, type LobbySceneId } from './core/Camera';
 import { Engine } from './core/Engine';
 import { Input, type FreeCamInputState } from './core/Input';
 import type { LightingPresetId } from './core/LightingPresets';
 import { Scene, type GraphicsQuality } from './core/Scene';
+import { DEFAULT_MAP_ID, getMapConfig, MAP_CATALOG } from './data/maps';
 import { DEFAULT_VEHICLE_ID, getVehicleConfig, listVehicles } from './data/vehicles';
 import { Vehicle } from './entities/Vehicle';
-import { HUD, type HudTelemetry, type ScreenMode } from './ui/HUD';
+import { HUD, type HudTelemetry, type HudVehicleOption, type ScreenMode } from './ui/HUD';
 import { Minimap, type MinimapTelemetry } from './ui/Minimap';
 import { WorldManager } from './world/WorldManager';
 
@@ -42,6 +43,7 @@ function bootstrap(): void {
   const camera = new Camera(scene.renderer.domElement);
 
   let screenMode: ScreenMode = 'title';
+  let selectedMapId = DEFAULT_MAP_ID;
   let audioUnlocked = false;
   let audioMuted = false;
   let masterVolume = 1.0;
@@ -162,13 +164,34 @@ function bootstrap(): void {
     placeVehicleAtShowcase();
   };
 
-  const vehicleOptions = listVehicles().map((v) => ({
-    id: v.id,
-    name: v.name,
-    category: v.category,
-  }));
+  const vehicleOptions: HudVehicleOption[] = listVehicles().map((v) => {
+    const p = v.physics;
+    const torqueToWeight = p.maxTorque / Math.max(p.mass, 100);
+    const accelRating = Math.round(THREE.MathUtils.clamp((torqueToWeight / 0.62) * 100, 38, 98));
+    const topGear = p.gearRatios[p.gearRatios.length - 1] ?? 1.0;
+    const estTopKmh =
+      ((p.redlineRpm / (topGear * p.finalDrive)) / 60) *
+      (2 * Math.PI * v.model.wheelRadius) *
+      3.6;
+    const topSpeedRating = Math.round(THREE.MathUtils.clamp((estTopKmh / 320) * 100, 42, 98));
+    const handlingRating = Math.round(THREE.MathUtils.clamp(((p.grip - 0.7) / 0.7) * 100, 45, 96));
 
-  const hud = new HUD(container, vehicleOptions, {
+    return {
+      id: v.id,
+      name: v.name,
+      category: v.category,
+      massKg: p.mass,
+      maxTorqueNm: p.maxTorque,
+      redlineRpm: p.redlineRpm,
+      driveType: p.driveType,
+      gears: p.gearRatios.length,
+      accelRating,
+      topSpeedRating,
+      handlingRating,
+    };
+  });
+
+  const hud = new HUD(container, vehicleOptions, MAP_CATALOG, {
     onPlay: enterPlayingMode,
     onBackToTitle: returnToTitleScreen,
     onSettingsOpenChange: (open) => {
@@ -183,6 +206,15 @@ function bootstrap(): void {
       }
     },
     onSelectVehicle: switchVehicle,
+    onSelectMap: (mapId) => {
+      const cfg = getMapConfig(mapId);
+      if (cfg.playable) {
+        selectedMapId = cfg.id;
+      }
+    },
+    onSelectLobbyScene: (sceneId: LobbySceneId) => {
+      camera.setLobbyScene(sceneId);
+    },
     onSelectLighting: setLightingPreset,
     onToggleMute: toggleMute,
     onMasterVolumeChange: setMasterVolume,
@@ -255,6 +287,9 @@ function bootstrap(): void {
   // Reusable HUD & Minimap telemetry payloads (zero per-frame allocations)
   const hudTelemetry: HudTelemetry = {
     screenMode,
+    lobbyScene: camera.getLobbyScene(),
+    selectedMapId,
+    selectedMapName: getMapConfig(selectedMapId).name,
     vehicleId: activeVehicle.config.id,
     vehicleName: activeVehicle.config.name,
     vehicleCategory: activeVehicle.config.category,
@@ -325,6 +360,9 @@ function bootstrap(): void {
 
       const phys = activeVehicle.getPhysicsState();
       hudTelemetry.screenMode = screenMode;
+      hudTelemetry.lobbyScene = camera.getLobbyScene();
+      hudTelemetry.selectedMapId = selectedMapId;
+      hudTelemetry.selectedMapName = getMapConfig(selectedMapId).name;
       hudTelemetry.vehicleId = activeVehicle.config.id;
       hudTelemetry.vehicleName = activeVehicle.config.name;
       hudTelemetry.vehicleCategory = activeVehicle.config.category;

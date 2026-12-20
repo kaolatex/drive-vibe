@@ -2,6 +2,14 @@ import * as THREE from 'three';
 import type { FreeCamInputState } from './Input';
 
 export type CameraMode = 'chase' | 'hood' | 'orbit';
+export type LobbySceneId = 'showcase' | 'garage' | 'roundabout' | 'beachfront';
+
+export const LOBBY_SCENE_ORDER: readonly LobbySceneId[] = [
+  'showcase',
+  'garage',
+  'roundabout',
+  'beachfront',
+];
 
 export interface CameraTarget {
   position: THREE.Vector3;
@@ -95,8 +103,14 @@ export class Camera {
   private adminPitch = -0.22;
   private adminFlySpeed = ADMIN_DEFAULT_SPEED;
 
-  // Real-time Title Screen showcase & smooth transition to Chase Cam
+  // Real-time Title / Multi-Scene Lobby showcase & smooth transition to Chase Cam
   private titleShowcaseActive = false;
+  private lobbyScene: LobbySceneId = 'showcase';
+  private lobbyInitialized = false;
+  private garageOrbitYaw = -0.68;
+  private garageOrbitPitch = 0.22;
+  private garageZoomFactor = 1.0;
+  private garageIdleSeconds = 0;
   private titleClock = 0;
   private transitionElapsed = 0;
   private transitionActive = false;
@@ -137,6 +151,7 @@ export class Camera {
     this.followYaw = heading;
     this.freeLookYaw = 0;
     this.freeLookPitch = 0;
+    this.lobbyInitialized = false;
   }
 
   public isTitleShowcase(): boolean {
@@ -147,7 +162,7 @@ export class Camera {
     return this.transitionActive;
   }
 
-  /** Enables or disables the real-time Title Screen cinematic showcase orbit. */
+  /** Enables or disables the real-time Multi-Scene Lobby cinematic camera. */
   public setTitleShowcase(enabled: boolean): void {
     this.titleShowcaseActive = enabled;
     this.transitionActive = false;
@@ -157,11 +172,25 @@ export class Camera {
       this.exitPointerLock();
       this.freeLookYaw = 0;
       this.freeLookPitch = 0;
+      this.lobbyInitialized = false;
+    }
+  }
+
+  public getLobbyScene(): LobbySceneId {
+    return this.lobbyScene;
+  }
+
+  public setLobbyScene(sceneId: LobbySceneId): void {
+    if (this.lobbyScene === sceneId) return;
+    this.lobbyScene = sceneId;
+    this.isDragging = false;
+    if (sceneId === 'garage') {
+      this.garageIdleSeconds = 0;
     }
   }
 
   /**
-   * Smoothly transitions from the live Title Screen camera into Chase Cam behind the car.
+   * Smoothly transitions from the live Multi-Scene Lobby camera into Chase Cam behind the car.
    */
   public transitionFromTitleToChase(heading: number): void {
     this.titleShowcaseActive = false;
@@ -179,8 +208,11 @@ export class Camera {
   }
 
   /**
-   * Cinematic slow low-angle orbit around the hero vehicle on the Bangsaen beachfront
-   * with the Bangsaen Roundabout landmark framed cleanly in the background.
+   * Drives the live 3D Multi-Scene Lobby camera with smooth transitions across 4 scenes:
+   * - `showcase`   (HOME): Low-angle hero shot framing the vehicle before Bangsaen Roundabout
+   * - `garage`     (GARAGE): Close-up 360° interactive drag-orbit + wheel-zoom showroom around the vehicle
+   * - `roundabout` (MAPS): Elevated aerial sweep over Bangsaen Roundabout, beach plaza & Wonnapha curve
+   * - `beachfront` (BEACH): Scenic low coastal glide along Wonnapha pavers, granite rocks & sea horizon
    */
   public updateTitleShowcase(
     target: CameraTarget,
@@ -190,58 +222,128 @@ export class Camera {
     const safeDt = Math.max(dt, 1e-4);
     this.titleClock += safeDt;
 
-    // Orient showcase camera on the opposite side of the car from the roundabout so the
-    // vehicle sits heroically in the foreground with the Bangsaen monument behind it
-    let baseYaw = target.heading + Math.PI * 0.72;
-    if (landmarkPos) {
-      const awayX = target.position.x - landmarkPos.x;
-      const awayZ = target.position.z - landmarkPos.z;
-      if (awayX * awayX + awayZ * awayZ > 4) {
-        baseYaw = Math.atan2(awayX, awayZ) - 0.34;
+    let desiredFov = TITLE_FOV;
+    const isCompactBike = (target.chaseDistance ?? CHASE_BASE_DISTANCE) < 4.0;
+
+    if (this.lobbyScene === 'garage') {
+      // Gentle slow showroom rotation when the player is not actively dragging
+      if (!this.isDragging) {
+        this.garageIdleSeconds += safeDt;
+        if (this.garageIdleSeconds > 1.2) {
+          this.garageOrbitYaw = this.wrapAngle(this.garageOrbitYaw + safeDt * 0.2);
+        }
+      }
+
+      const baseDist = (isCompactBike ? 2.85 : 4.75) * this.garageZoomFactor;
+      const pitch = THREE.MathUtils.clamp(this.garageOrbitPitch, 0.06, 0.92);
+      const horiz = Math.cos(pitch) * baseDist;
+      const height = (isCompactBike ? 0.62 : 0.86) + Math.sin(pitch) * baseDist;
+
+      this.desiredPos.set(
+        target.position.x + Math.sin(this.garageOrbitYaw) * horiz,
+        target.position.y + height,
+        target.position.z + Math.cos(this.garageOrbitYaw) * horiz,
+      );
+
+      // Slight lateral offset so the vehicle sits cleanly beside the Garage side panel
+      const toCarX = target.position.x - this.desiredPos.x;
+      const toCarZ = target.position.z - this.desiredPos.z;
+      const toCarLen = Math.hypot(toCarX, toCarZ) || 1;
+      const camRightX = -toCarZ / toCarLen;
+      const camRightZ = toCarX / toCarLen;
+      const lateralShift = isCompactBike ? 0.35 : 0.65;
+
+      this.desiredLookAt.set(
+        target.position.x + camRightX * lateralShift,
+        target.position.y + (isCompactBike ? 0.68 : 0.85),
+        target.position.z + camRightZ * lateralShift,
+      );
+      desiredFov = 42;
+    } else if (this.lobbyScene === 'roundabout') {
+      // Wide elevated aerial sweep centered over Bangsaen Roundabout & beachfront plazas
+      const centerX = landmarkPos ? landmarkPos.x - 16 : 114;
+      const centerZ = landmarkPos ? landmarkPos.z - 6 : -76;
+      const orbitAngle = -0.65 + Math.sin(this.titleClock * 0.14) * 0.42;
+      const radius = 86;
+      const height = 48 + Math.sin(this.titleClock * 0.19) * 4.5;
+
+      this.desiredPos.set(
+        centerX + Math.sin(orbitAngle) * radius,
+        height,
+        centerZ + Math.cos(orbitAngle) * radius,
+      );
+      this.desiredLookAt.set(centerX + 4, 1.5, centerZ + 8);
+      desiredFov = 48;
+    } else if (this.lobbyScene === 'beachfront') {
+      // Scenic coastal pan gliding smoothly along Wonnapha beachfront pavers, rocks & ocean
+      const glide = Math.sin(this.titleClock * 0.15);
+      const baseX = 165 + glide * 34;
+      const baseZ = 82 + glide * 50;
+      this.desiredPos.set(baseX - 18, 9.5 + Math.sin(this.titleClock * 0.22) * 1.4, baseZ - 14);
+      this.desiredLookAt.set(baseX + 26, 2.2, baseZ + 44);
+      desiredFov = 46;
+    } else {
+      // Default `showcase` (HOME): hero vehicle in foreground with Bangsaen Roundabout behind
+      let baseYaw = target.heading + Math.PI * 0.72;
+      if (landmarkPos) {
+        const awayX = target.position.x - landmarkPos.x;
+        const awayZ = target.position.z - landmarkPos.z;
+        if (awayX * awayX + awayZ * awayZ > 4) {
+          baseYaw = Math.atan2(awayX, awayZ) - 0.34;
+        }
+      }
+
+      const sweepAngle = baseYaw + Math.sin(this.titleClock * 0.22) * 0.32;
+      const orbitDist = isCompactBike ? 4.35 : TITLE_ORBIT_DISTANCE;
+      const height = (isCompactBike ? 1.32 : TITLE_ORBIT_HEIGHT) + Math.sin(this.titleClock * 0.16) * 0.2;
+
+      this.desiredPos.set(
+        target.position.x + Math.sin(sweepAngle) * orbitDist,
+        target.position.y + height,
+        target.position.z + Math.cos(sweepAngle) * orbitDist,
+      );
+
+      const toCarX = target.position.x - this.desiredPos.x;
+      const toCarZ = target.position.z - this.desiredPos.z;
+      const toCarLen = Math.hypot(toCarX, toCarZ) || 1;
+      const camLeftX = toCarZ / toCarLen;
+      const camLeftZ = -toCarX / toCarLen;
+
+      this.desiredLookAt.set(
+        target.position.x + camLeftX * (isCompactBike ? 0.8 : 1.15),
+        target.position.y + (isCompactBike ? 0.75 : 1.05),
+        target.position.z + camLeftZ * (isCompactBike ? 0.8 : 1.15),
+      );
+
+      if (landmarkPos) {
+        this.desiredLookAt.lerp(
+          this.forwardVec.set(landmarkPos.x, 3.2, landmarkPos.z),
+          0.1,
+        );
+      }
+      desiredFov = TITLE_FOV;
+    }
+
+    if (!this.lobbyInitialized) {
+      this.camera.position.copy(this.desiredPos);
+      this.currentLookAt.copy(this.desiredLookAt);
+      this.camera.fov = desiredFov;
+      this.camera.updateProjectionMatrix();
+      this.lobbyInitialized = true;
+    } else {
+      // Silky damped transition across scenes; crisp responsiveness while manually dragging Garage orbit
+      const rate = this.lobbyScene === 'garage' && this.isDragging ? 14.0 : 3.6;
+      const alpha = 1 - Math.exp(-rate * safeDt);
+      this.camera.position.lerp(this.desiredPos, alpha);
+      this.currentLookAt.lerp(this.desiredLookAt, alpha);
+
+      if (Math.abs(this.camera.fov - desiredFov) > 0.01) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, desiredFov, alpha);
+        this.camera.updateProjectionMatrix();
       }
     }
 
-    // Gentle cinematic pan sweep (±18°) + subtle vertical breathing
-    const sweepAngle = baseYaw + Math.sin(this.titleClock * 0.22) * 0.32;
-    const height = TITLE_ORBIT_HEIGHT + Math.sin(this.titleClock * 0.16) * 0.22;
-
-    this.desiredPos.set(
-      target.position.x + Math.sin(sweepAngle) * TITLE_ORBIT_DISTANCE,
-      target.position.y + height,
-      target.position.z + Math.cos(sweepAngle) * TITLE_ORBIT_DISTANCE,
-    );
-
-    // Offset look target slightly to the left of the car so the car sits gracefully on the
-    // right/center-right of the frame, leaving clean negative space for the left Title UI
-    const toCarX = target.position.x - this.desiredPos.x;
-    const toCarZ = target.position.z - this.desiredPos.z;
-    const toCarLen = Math.hypot(toCarX, toCarZ) || 1;
-    // Camera's left vector in XZ plane
-    const camLeftX = toCarZ / toCarLen;
-    const camLeftZ = -toCarX / toCarLen;
-
-    this.desiredLookAt.set(
-      target.position.x + camLeftX * 1.15,
-      target.position.y + 1.05,
-      target.position.z + camLeftZ * 1.15,
-    );
-
-    if (landmarkPos) {
-      this.desiredLookAt.lerp(
-        this.forwardVec.set(landmarkPos.x, 3.2, landmarkPos.z),
-        0.1,
-      );
-    }
-
-    this.camera.position.copy(this.desiredPos);
-    this.currentLookAt.copy(this.desiredLookAt);
     this.camera.lookAt(this.currentLookAt);
-
-    if (Math.abs(this.camera.fov - TITLE_FOV) > 0.01) {
-      const fovLerp = 1 - Math.exp(-5.0 * safeDt);
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, TITLE_FOV, fovLerp);
-      this.camera.updateProjectionMatrix();
-    }
   }
 
   public isAdminMode(): boolean {
@@ -641,7 +743,15 @@ export class Camera {
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    if (this.titleShowcaseActive || this.pointerLocked) return;
+    if (this.pointerLocked) return;
+    if (this.titleShowcaseActive) {
+      if (this.lobbyScene !== 'garage' || event.button !== 0) return;
+      this.isDragging = true;
+      this.garageIdleSeconds = 0;
+      this.lastPointerX = event.clientX;
+      this.lastPointerY = event.clientY;
+      return;
+    }
     if (!this.adminMode && this.getMode() !== 'orbit' && this.getMode() !== 'chase') return;
     if (event.button !== 0) return;
 
@@ -693,6 +803,17 @@ export class Camera {
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
 
+    if (this.titleShowcaseActive && this.lobbyScene === 'garage') {
+      this.garageOrbitYaw = this.wrapAngle(this.garageOrbitYaw - dx * 0.007);
+      this.garageOrbitPitch = THREE.MathUtils.clamp(
+        this.garageOrbitPitch + dy * 0.005,
+        0.06,
+        0.92,
+      );
+      this.garageIdleSeconds = 0;
+      return;
+    }
+
     if (this.adminMode) {
       this.adminYaw = this.wrapAngle(this.adminYaw - dx * 0.0045);
       this.adminPitch = THREE.MathUtils.clamp(this.adminPitch - dy * 0.004, -1.48, 1.48);
@@ -714,6 +835,16 @@ export class Camera {
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {
+    if (this.titleShowcaseActive && this.lobbyScene === 'garage') {
+      this.garageZoomFactor = THREE.MathUtils.clamp(
+        this.garageZoomFactor + event.deltaY * 0.0008,
+        0.72,
+        1.55,
+      );
+      this.garageIdleSeconds = 0;
+      return;
+    }
+
     if (this.adminMode) {
       // Mouse wheel scales Admin Free-Cam flight speed smoothly (scroll up = faster)
       const factor = event.deltaY < 0 ? 1.16 : 1 / 1.16;

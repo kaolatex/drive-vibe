@@ -255,6 +255,13 @@ export class Vehicle {
         if (child instanceof THREE.Mesh) {
           child.castShadow = true;
           child.receiveShadow = true;
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          for (const mat of mats) {
+            if (mat instanceof THREE.MeshStandardMaterial) {
+              // Crisp HD sky reflections on glossy paint, chrome & glass; keep rubber/matte plastics grounded
+              mat.envMapIntensity = mat.roughness < 0.55 ? 1.48 : 0.78;
+            }
+          }
         }
       });
 

@@ -1,13 +1,24 @@
+import { LOBBY_SCENE_ORDER, type LobbySceneId } from '../core/Camera';
 import type { TouchControlKey } from '../core/Input';
 import { LIGHTING_PRESET_ORDER, type LightingPresetId } from '../core/LightingPresets';
 import type { GraphicsQuality } from '../core/Scene';
+import type { MapConfig } from '../data/maps';
 
 export type ScreenMode = 'title' | 'playing';
+export type LobbyTab = 'home' | 'garage' | 'maps';
 
 export interface HudVehicleOption {
   id: string;
   name: string;
   category: string;
+  massKg: number;
+  maxTorqueNm: number;
+  redlineRpm: number;
+  driveType: string;
+  gears: number;
+  accelRating: number;
+  topSpeedRating: number;
+  handlingRating: number;
 }
 
 export interface HudCallbacks {
@@ -15,6 +26,8 @@ export interface HudCallbacks {
   onBackToTitle?: () => void;
   onSettingsOpenChange?: (open: boolean) => void;
   onSelectVehicle?: (vehicleId: string) => void;
+  onSelectMap?: (mapId: string) => void;
+  onSelectLobbyScene?: (scene: LobbySceneId) => void;
   onSelectLighting?: (preset: LightingPresetId) => void;
   onToggleMute?: () => void;
   onMasterVolumeChange?: (volume: number) => void;
@@ -27,6 +40,9 @@ export interface HudCallbacks {
 
 export interface HudTelemetry {
   screenMode: ScreenMode;
+  lobbyScene: LobbySceneId;
+  selectedMapId: string;
+  selectedMapName: string;
   vehicleId: string;
   vehicleName: string;
   vehicleCategory: string;
@@ -53,26 +69,62 @@ const GRAPHICS_OPTIONS: readonly { id: GraphicsQuality; label: string }[] = [
   { id: 'high', label: 'HIGH' },
 ];
 
-const GEAR_SVG = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`;
+const LOBBY_SCENE_LABELS: Record<LobbySceneId, string> = {
+  showcase: '01 SHOWCASE',
+  garage: '02 GARAGE',
+  roundabout: '03 ROUNDABOUT',
+  beachfront: '04 BEACHFRONT',
+};
+
+const GEAR_SVG = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v2.4M12 19.1v2.4M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M2.5 12h2.4M19.1 12h2.4M4.9 19.1l1.7-1.7M17.4 6.6l1.7-1.7"/></svg>`;
 
 /**
- * Minimalist Monochrome UI & Telemetry Controller:
- * - Real-time Title Screen (`DRIVE VIBE`, `PLAY`, disabled `ONLINE` w/ Coming Soon badge, `SETTINGS`)
- * - Ultra-clean In-Game HUD (bottom-right telemetry cluster + top-right Settings gear button only)
- * - Unified Settings Modal (Vehicle, Lighting, Audio/Volume, No Cursor, Admin Free-Cam, Mobile GUI, Graphics, Back to Title)
- * - Multi-touch Mobile GUI overlay with safe-area support and zero scroll/zoom interference
+ * Drive Vibe v0.2 Unified Lobby & Monochrome Telemetry Controller:
+ * - Unified Multi-Scene Live 3D Lobby (`HOME`, `GARAGE` w/ 360° orbit + Tuning Coming Soon,
+ *   `MAPS` Roadmap Selection, disabled `ONLINE` Coming Soon, integrated `SETTINGS`, and live
+ *   4-Scene camera switcher bar)
+ * - Clean In-Game HUD (top-right Vehicle Quick-Cycle + Settings, bottom-right Speed/Gear/RPM)
+ * - Unified Settings Modal (Vehicle, Lighting, Audio/Volume, No Cursor, Admin Free-Cam, Mobile GUI, Graphics, Back to Lobby)
+ * - Multi-touch Mobile GUI overlay with safe-area support
  */
 export class HUD {
   private readonly root: HTMLDivElement;
   private readonly callbacks: HudCallbacks;
+  private readonly vehicleMap = new Map<string, HudVehicleOption>();
+  private readonly vehicleIds: string[] = [];
 
-  // Title Screen elements
-  private readonly titleLayerEl: HTMLElement;
-  private readonly titlePlayBtn: HTMLButtonElement;
-  private readonly titleSettingsBtn: HTMLButtonElement;
-  private readonly titleVehicleNameEl: HTMLElement;
-  private readonly titleVehicleMetaEl: HTMLElement;
-  private readonly titleVehicleGroupEl: HTMLElement;
+  // Unified Lobby elements
+  private readonly lobbyLayerEl: HTMLElement;
+  private readonly lobbyVignetteEl: HTMLElement;
+  private readonly lobbyNavButtons = new Map<LobbyTab, HTMLButtonElement>();
+  private readonly lobbyViewPanels = new Map<LobbyTab, HTMLElement>();
+  private readonly lobbyTopSettingsBtn: HTMLButtonElement;
+  private readonly lobbyTopDriveBtn: HTMLButtonElement;
+  private readonly lobbyHomeDriveBtn: HTMLButtonElement;
+  private readonly lobbyHomeGarageBtn: HTMLButtonElement;
+  private readonly lobbyHomeMapsBtn: HTMLButtonElement;
+  private readonly lobbyGarageDriveBtn: HTMLButtonElement;
+  private readonly lobbyMapsDriveBtn: HTMLButtonElement;
+  private readonly lobbyHomeVehicleEl: HTMLElement;
+  private readonly lobbyHomeVehicleCatEl: HTMLElement;
+  private readonly lobbyHomeMapEl: HTMLElement;
+  private readonly garageVehicleListEl: HTMLElement;
+  private readonly garageOrbitHintEl: HTMLElement;
+  private readonly garageSpecNameEl: HTMLElement;
+  private readonly garageSpecCatEl: HTMLElement;
+  private readonly garageSpecMassEl: HTMLElement;
+  private readonly garageSpecTorqueEl: HTMLElement;
+  private readonly garageSpecRedlineEl: HTMLElement;
+  private readonly garageSpecDriveEl: HTMLElement;
+  private readonly garageBarAccelEl: HTMLElement;
+  private readonly garageBarSpeedEl: HTMLElement;
+  private readonly garageBarHandlingEl: HTMLElement;
+  private readonly mapsListEl: HTMLElement;
+  private readonly lobbySceneBarEl: HTMLElement;
+
+  private readonly garageVehicleButtonMap = new Map<string, HTMLButtonElement>();
+  private readonly mapCardButtonMap = new Map<string, HTMLButtonElement>();
+  private readonly lobbySceneButtonMap = new Map<LobbySceneId, HTMLButtonElement>();
 
   // Minimal In-Game HUD elements
   private readonly inGameLayerEl: HTMLElement;
@@ -101,20 +153,25 @@ export class HUD {
   private readonly adminModeBtn: HTMLButtonElement;
   private readonly mobileGuiBtn: HTMLButtonElement;
 
-  private readonly vehicleIds: string[] = [];
   private readonly vehicleButtonMap = new Map<string, HTMLButtonElement>();
-  private readonly titleVehicleButtonMap = new Map<string, HTMLButtonElement>();
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
 
   // Multi-touch Mobile GUI elements & active pointer tracking
   private readonly touchLayerEl: HTMLElement;
   private readonly touchButtonElements: HTMLButtonElement[] = [];
-  private readonly activePointers = new Map<number, { control: TouchControlKey; btn: HTMLButtonElement }>();
+  private readonly activePointers = new Map<
+    number,
+    { control: TouchControlKey; btn: HTMLButtonElement }
+  >();
 
   // State caches to minimize per-frame DOM writes
+  private activeLobbyTab: LobbyTab = 'home';
   private settingsOpen = false;
   private lastScreenMode: ScreenMode | null = null;
+  private lastLobbyScene: LobbySceneId | null = null;
+  private lastSelectedMapId = '';
+  private lastSelectedMapName = '';
   private lastVehicleId = '';
   private lastVehicleName = '';
   private lastVehicleCategory = '';
@@ -135,53 +192,192 @@ export class HUD {
   constructor(
     container: HTMLElement,
     vehicles: readonly HudVehicleOption[],
+    maps: readonly MapConfig[],
     callbacks: HudCallbacks = {},
   ) {
     this.callbacks = callbacks;
+    for (const v of vehicles) {
+      this.vehicleMap.set(v.id, v);
+      this.vehicleIds.push(v.id);
+    }
 
     this.root = document.createElement('div');
     this.root.className = 'ui-root';
     this.root.innerHTML = `
-      <!-- 1. REAL-TIME TITLE SCREEN OVERLAY -->
-      <section class="title-screen" data-ui="title-screen" aria-label="Drive Vibe Title Screen">
-        <div class="title-vignette"></div>
-        <div class="title-panel">
-          <div class="title-eyebrow">BANGSAEN COAST · CHONBURI</div>
-          <h1 class="title-logo">DRIVE<br/>VIBE</h1>
-          <div class="title-divider"></div>
+      <!-- 1. UNIFIED MULTI-SCENE LIVE 3D LOBBY (v0.2) -->
+      <section class="lobby-screen" data-ui="lobby-screen" aria-label="Drive Vibe Lobby">
+        <div class="lobby-vignette" data-ui="lobby-vignette"></div>
 
-          <nav class="title-menu" aria-label="Main menu">
-            <button type="button" class="title-btn title-btn-primary" data-ui="play-btn">
-              <span class="title-btn-label">PLAY</span>
-              <span class="title-btn-arrow">→</span>
-            </button>
+        <!-- Top Navigation Bar -->
+        <header class="lobby-topbar">
+          <div class="lobby-brand">
+            <span class="lobby-brand-mark">DRIVE VIBE</span>
+            <span class="lobby-version-pill">${APP_VERSION_LABEL}</span>
+          </div>
 
+          <nav class="lobby-nav" aria-label="Lobby navigation">
+            <button type="button" class="lobby-nav-btn is-active" data-lobby-tab="home">HOME</button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="garage">GARAGE</button>
+            <button type="button" class="lobby-nav-btn" data-lobby-tab="maps">MAPS</button>
             <button
               type="button"
-              class="title-btn title-btn-disabled"
+              class="lobby-nav-btn is-disabled"
               disabled
               aria-disabled="true"
               title="Online multiplayer coming soon"
             >
-              <span class="title-btn-label">ONLINE</span>
-              <span class="title-soon-badge">COMING SOON · เร็วๆ นี้</span>
+              <span>ONLINE</span>
+              <span class="lobby-soon-chip">เร็วๆ นี้</span>
             </button>
-
-            <button type="button" class="title-btn title-btn-secondary" data-ui="title-settings-btn">
-              <span class="title-btn-label">SETTINGS</span>
-              <span class="title-btn-icon">${GEAR_SVG}</span>
+            <button type="button" class="lobby-nav-btn" data-ui="lobby-settings-btn">
+              ${GEAR_SVG}
+              <span>SETTINGS</span>
             </button>
           </nav>
+
+          <button type="button" class="lobby-drive-cta" data-ui="lobby-top-drive">
+            <span>DRIVE</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </header>
+
+        <!-- TAB 1: HOME HERO VIEW -->
+        <div class="lobby-view lobby-view-home" data-lobby-view="home">
+          <div class="lobby-hero-card">
+            <div class="lobby-eyebrow">BANGSAEN COAST · CHONBURI</div>
+            <h1 class="lobby-logo">DRIVE<br/>VIBE</h1>
+            <div class="lobby-divider"></div>
+
+            <div class="lobby-status-strip">
+              <div class="lobby-status-cell">
+                <span class="lobby-status-kicker">VEHICLE</span>
+                <span class="lobby-status-val" data-ui="lobby-home-vehicle">—</span>
+                <span class="lobby-status-sub" data-ui="lobby-home-vehicle-cat">—</span>
+              </div>
+              <div class="lobby-status-cell">
+                <span class="lobby-status-kicker">MAP · ROADMAP</span>
+                <span class="lobby-status-val" data-ui="lobby-home-map">—</span>
+                <span class="lobby-status-sub">IN DEVELOPMENT</span>
+              </div>
+            </div>
+
+            <div class="lobby-hero-actions">
+              <button type="button" class="lobby-btn lobby-btn-primary" data-ui="lobby-home-drive">
+                <span>DRIVE NOW</span>
+                <span aria-hidden="true">→</span>
+              </button>
+              <div class="lobby-hero-subactions">
+                <button type="button" class="lobby-btn lobby-btn-secondary" data-ui="lobby-home-garage">
+                  <span>GARAGE</span>
+                </button>
+                <button type="button" class="lobby-btn lobby-btn-secondary" data-ui="lobby-home-maps">
+                  <span>SELECT MAP</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <div class="title-showcase-tag">
-          <span class="title-showcase-kicker">SHOWCASE VEHICLE</span>
-          <span class="title-showcase-name" data-ui="title-vehicle-name">—</span>
-          <span class="title-showcase-meta" data-ui="title-vehicle-meta">—</span>
-          <div class="title-vehicle-pills" data-ui="title-vehicles" role="group" aria-label="Quick select showcase vehicle"></div>
+        <!-- TAB 2: GARAGE (LIVE 3D SHOWROOM + SPECS + TUNING COMING SOON) -->
+        <div class="lobby-view lobby-view-garage" data-lobby-view="garage" hidden>
+          <div class="garage-orbit-hint" data-ui="garage-orbit-hint">
+            DRAG TO ROTATE 360° · SCROLL TO ZOOM
+          </div>
+
+          <aside class="lobby-side-panel garage-panel" aria-label="Garage">
+            <div class="panel-header">
+              <span class="panel-eyebrow">3D SHOWROOM</span>
+              <h2 class="panel-title">GARAGE</h2>
+            </div>
+
+            <div class="panel-subtabs" role="tablist">
+              <button type="button" class="panel-subtab is-active" role="tab" aria-selected="true">
+                VEHICLES
+              </button>
+              <button
+                type="button"
+                class="panel-subtab is-disabled"
+                disabled
+                aria-disabled="true"
+                title="Tuning & Customization coming soon"
+              >
+                <span>TUNING</span>
+                <span class="lobby-soon-chip">เร็วๆ นี้</span>
+              </button>
+            </div>
+
+            <div class="garage-vehicle-list" data-ui="garage-vehicle-list" role="group" aria-label="Vehicle selection"></div>
+
+            <div class="garage-specs-box">
+              <div class="garage-specs-head">
+                <span class="garage-specs-name" data-ui="garage-spec-name">—</span>
+                <span class="garage-specs-cat" data-ui="garage-spec-cat">—</span>
+              </div>
+
+              <div class="garage-specs-grid">
+                <div class="spec-cell">
+                  <span class="spec-label">MASS</span>
+                  <span class="spec-val" data-ui="garage-spec-mass">—</span>
+                </div>
+                <div class="spec-cell">
+                  <span class="spec-label">TORQUE</span>
+                  <span class="spec-val" data-ui="garage-spec-torque">—</span>
+                </div>
+                <div class="spec-cell">
+                  <span class="spec-label">REDLINE</span>
+                  <span class="spec-val" data-ui="garage-spec-redline">—</span>
+                </div>
+                <div class="spec-cell">
+                  <span class="spec-label">DRIVETRAIN</span>
+                  <span class="spec-val" data-ui="garage-spec-drive">—</span>
+                </div>
+              </div>
+
+              <div class="garage-bars">
+                <div class="spec-bar-row">
+                  <span class="spec-bar-label">ACCEL</span>
+                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-accel"></div></div>
+                </div>
+                <div class="spec-bar-row">
+                  <span class="spec-bar-label">SPEED</span>
+                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-speed"></div></div>
+                </div>
+                <div class="spec-bar-row">
+                  <span class="spec-bar-label">GRIP</span>
+                  <div class="spec-bar-track"><div class="spec-bar-fill" data-ui="garage-bar-handling"></div></div>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="lobby-btn lobby-btn-primary" data-ui="lobby-garage-drive">
+              <span>DRIVE THIS VEHICLE</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </aside>
         </div>
 
-        <div class="title-version">${APP_VERSION_LABEL}</div>
+        <!-- TAB 3: MAP SELECTION (ROADMAP / IN DEVELOPMENT) -->
+        <div class="lobby-view lobby-view-maps" data-lobby-view="maps" hidden>
+          <aside class="lobby-side-panel maps-panel" aria-label="Map Selection">
+            <div class="panel-header">
+              <span class="panel-eyebrow">ROADMAP · IN DEVELOPMENT</span>
+              <h2 class="panel-title">SELECT MAP</h2>
+            </div>
+
+            <div class="maps-list" data-ui="maps-list" role="group" aria-label="Available and roadmap maps"></div>
+
+            <button type="button" class="lobby-btn lobby-btn-primary" data-ui="lobby-maps-drive">
+              <span>START DRIVING</span>
+              <span aria-hidden="true">→</span>
+            </button>
+          </aside>
+        </div>
+
+        <!-- Bottom Multi-Scene Camera Switcher Bar -->
+        <footer class="lobby-bottombar">
+          <div class="lobby-scene-bar" data-ui="lobby-scene-bar" role="group" aria-label="Lobby live camera scenes"></div>
+          <div class="lobby-footer-meta">LIVE 3D ENGINE · ${APP_VERSION_LABEL}</div>
+        </footer>
       </section>
 
       <!-- 2. ULTRA-CLEAN IN-GAME HUD -->
@@ -321,7 +517,7 @@ export class HUD {
 
           <footer class="settings-footer">
             <button type="button" class="settings-footer-btn settings-back-btn" data-ui="back-to-title" hidden>
-              ← BACK TO TITLE
+              ← BACK TO LOBBY
             </button>
             <span class="settings-shortcuts-hint">C CAM · M MAP · F ADMIN · ESC MENU</span>
           </footer>
@@ -331,14 +527,41 @@ export class HUD {
 
     container.appendChild(this.root);
 
-    // Bind DOM references
-    this.titleLayerEl = this.query('[data-ui="title-screen"]');
-    this.titlePlayBtn = this.query('[data-ui="play-btn"]') as HTMLButtonElement;
-    this.titleSettingsBtn = this.query('[data-ui="title-settings-btn"]') as HTMLButtonElement;
-    this.titleVehicleNameEl = this.query('[data-ui="title-vehicle-name"]');
-    this.titleVehicleMetaEl = this.query('[data-ui="title-vehicle-meta"]');
-    this.titleVehicleGroupEl = this.query('[data-ui="title-vehicles"]');
+    // Bind Lobby DOM references
+    this.lobbyLayerEl = this.query('[data-ui="lobby-screen"]');
+    this.lobbyVignetteEl = this.query('[data-ui="lobby-vignette"]');
+    for (const tab of ['home', 'garage', 'maps'] as const) {
+      this.lobbyNavButtons.set(
+        tab,
+        this.query(`[data-lobby-tab="${tab}"]`) as HTMLButtonElement,
+      );
+      this.lobbyViewPanels.set(tab, this.query(`[data-lobby-view="${tab}"]`));
+    }
+    this.lobbyTopSettingsBtn = this.query('[data-ui="lobby-settings-btn"]') as HTMLButtonElement;
+    this.lobbyTopDriveBtn = this.query('[data-ui="lobby-top-drive"]') as HTMLButtonElement;
+    this.lobbyHomeDriveBtn = this.query('[data-ui="lobby-home-drive"]') as HTMLButtonElement;
+    this.lobbyHomeGarageBtn = this.query('[data-ui="lobby-home-garage"]') as HTMLButtonElement;
+    this.lobbyHomeMapsBtn = this.query('[data-ui="lobby-home-maps"]') as HTMLButtonElement;
+    this.lobbyGarageDriveBtn = this.query('[data-ui="lobby-garage-drive"]') as HTMLButtonElement;
+    this.lobbyMapsDriveBtn = this.query('[data-ui="lobby-maps-drive"]') as HTMLButtonElement;
+    this.lobbyHomeVehicleEl = this.query('[data-ui="lobby-home-vehicle"]');
+    this.lobbyHomeVehicleCatEl = this.query('[data-ui="lobby-home-vehicle-cat"]');
+    this.lobbyHomeMapEl = this.query('[data-ui="lobby-home-map"]');
+    this.garageVehicleListEl = this.query('[data-ui="garage-vehicle-list"]');
+    this.garageOrbitHintEl = this.query('[data-ui="garage-orbit-hint"]');
+    this.garageSpecNameEl = this.query('[data-ui="garage-spec-name"]');
+    this.garageSpecCatEl = this.query('[data-ui="garage-spec-cat"]');
+    this.garageSpecMassEl = this.query('[data-ui="garage-spec-mass"]');
+    this.garageSpecTorqueEl = this.query('[data-ui="garage-spec-torque"]');
+    this.garageSpecRedlineEl = this.query('[data-ui="garage-spec-redline"]');
+    this.garageSpecDriveEl = this.query('[data-ui="garage-spec-drive"]');
+    this.garageBarAccelEl = this.query('[data-ui="garage-bar-accel"]');
+    this.garageBarSpeedEl = this.query('[data-ui="garage-bar-speed"]');
+    this.garageBarHandlingEl = this.query('[data-ui="garage-bar-handling"]');
+    this.mapsListEl = this.query('[data-ui="maps-list"]');
+    this.lobbySceneBarEl = this.query('[data-ui="lobby-scene-bar"]');
 
+    // Bind In-Game & Settings DOM references
     this.inGameLayerEl = this.query('[data-ui="ingame-hud"]');
     this.vehicleCycleBtn = this.query('[data-ui="vehicle-cycle"]') as HTMLButtonElement;
     this.vehicleCycleLabelEl = this.query('[data-ui="vehicle-cycle-label"]');
@@ -366,12 +589,25 @@ export class HUD {
     this.touchLayerEl = this.query('[data-ui="mobile-controls"]');
 
     this.populateVehicleButtons(vehicles);
+    this.populateMapCards(maps);
+    this.populateLobbySceneButtons();
     this.populateLightingButtons();
     this.populateGraphicsButtons();
     this.bindTouchButtons();
 
-    this.titlePlayBtn.addEventListener('click', this.handlePlayClick);
-    this.titleSettingsBtn.addEventListener('click', this.handleOpenSettingsClick);
+    // Wire Lobby listeners
+    for (const [, btn] of this.lobbyNavButtons) {
+      btn.addEventListener('click', this.handleLobbyTabClick);
+    }
+    this.lobbyTopSettingsBtn.addEventListener('click', this.handleOpenSettingsClick);
+    this.lobbyTopDriveBtn.addEventListener('click', this.handlePlayClick);
+    this.lobbyHomeDriveBtn.addEventListener('click', this.handlePlayClick);
+    this.lobbyGarageDriveBtn.addEventListener('click', this.handlePlayClick);
+    this.lobbyMapsDriveBtn.addEventListener('click', this.handlePlayClick);
+    this.lobbyHomeGarageBtn.addEventListener('click', this.handleGoToGarageClick);
+    this.lobbyHomeMapsBtn.addEventListener('click', this.handleGoToMapsClick);
+
+    // Wire In-Game & Settings listeners
     this.vehicleCycleBtn.addEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.addEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.addEventListener('click', this.handleCloseSettingsClick);
@@ -382,6 +618,31 @@ export class HUD {
     this.pointerLockBtn.addEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.addEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.addEventListener('click', this.handleMobileGuiClick);
+  }
+
+  public getLobbyTab(): LobbyTab {
+    return this.activeLobbyTab;
+  }
+
+  public setLobbyTab(tab: LobbyTab, syncCamera = true): void {
+    this.activeLobbyTab = tab;
+    for (const [id, btn] of this.lobbyNavButtons) {
+      const active = id === tab;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-current', active ? 'page' : 'false');
+    }
+    for (const [id, panel] of this.lobbyViewPanels) {
+      panel.hidden = id !== tab;
+    }
+
+    // Lighten the vignette in Garage & Maps so the 3D vehicle and aerial map shine crisply
+    this.lobbyVignetteEl.classList.toggle('is-subtle', tab !== 'home');
+
+    if (syncCamera) {
+      const targetScene: LobbySceneId =
+        tab === 'garage' ? 'garage' : tab === 'maps' ? 'roundabout' : 'showcase';
+      this.callbacks.onSelectLobbyScene?.(targetScene);
+    }
   }
 
   public isSettingsOpen(): boolean {
@@ -404,31 +665,55 @@ export class HUD {
   }
 
   public update(data: Readonly<HudTelemetry>): void {
-    // 1. Screen mode visibility (Title Screen vs In-Game HUD)
+    // 1. Screen mode visibility (Unified Lobby vs In-Game HUD)
     if (data.screenMode !== this.lastScreenMode) {
       this.lastScreenMode = data.screenMode;
-      const isTitle = data.screenMode === 'title';
-      this.titleLayerEl.hidden = !isTitle;
-      this.inGameLayerEl.hidden = isTitle;
-      this.backToTitleBtn.hidden = isTitle;
-      if (isTitle) {
+      const isLobby = data.screenMode === 'title';
+      this.lobbyLayerEl.hidden = !isLobby;
+      this.inGameLayerEl.hidden = isLobby;
+      this.backToTitleBtn.hidden = isLobby;
+      if (isLobby) {
         this.releaseAllTouchPointers();
       }
       this.syncTouchOverlayVisibility();
     }
 
-    // 2. Title Showcase & In-Game Quick-Switch vehicle badge
+    // 2. Multi-Scene Lobby active indicator
+    if (data.lobbyScene !== this.lastLobbyScene) {
+      this.lastLobbyScene = data.lobbyScene;
+      for (const [id, btn] of this.lobbySceneButtonMap) {
+        const active = id === data.lobbyScene;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+      this.garageOrbitHintEl.hidden = data.lobbyScene !== 'garage';
+    }
+
+    // 3. Selected Map highlight
+    if (data.selectedMapId !== this.lastSelectedMapId) {
+      this.lastSelectedMapId = data.selectedMapId;
+      for (const [id, btn] of this.mapCardButtonMap) {
+        const active = id === data.selectedMapId;
+        btn.classList.toggle('is-active', active);
+        btn.setAttribute('aria-pressed', String(active));
+      }
+    }
+    if (data.selectedMapName !== this.lastSelectedMapName) {
+      this.lastSelectedMapName = data.selectedMapName;
+      this.lobbyHomeMapEl.textContent = data.selectedMapName;
+    }
+
+    // 4. Vehicle name, category & live Garage Spec Sheet
     if (data.vehicleName !== this.lastVehicleName) {
       this.lastVehicleName = data.vehicleName;
-      this.titleVehicleNameEl.textContent = data.vehicleName;
+      this.lobbyHomeVehicleEl.textContent = data.vehicleName;
       this.vehicleCycleLabelEl.textContent = data.vehicleName;
     }
     if (data.vehicleCategory !== this.lastVehicleCategory) {
       this.lastVehicleCategory = data.vehicleCategory;
-      this.titleVehicleMetaEl.textContent = data.vehicleCategory;
+      this.lobbyHomeVehicleCatEl.textContent = data.vehicleCategory;
     }
 
-    // 3. Settings Modal & Title Showcase selections
     if (data.vehicleId !== this.lastVehicleId) {
       this.lastVehicleId = data.vehicleId;
       for (const [id, btn] of this.vehicleButtonMap) {
@@ -436,13 +721,15 @@ export class HUD {
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
-      for (const [id, btn] of this.titleVehicleButtonMap) {
+      for (const [id, btn] of this.garageVehicleButtonMap) {
         const active = id === data.vehicleId;
         btn.classList.toggle('is-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this.updateGarageSpecSheet(data.vehicleId);
     }
 
+    // 5. Settings Modal state sync
     if (data.lightingPreset !== this.lastLightingPreset) {
       this.lastLightingPreset = data.lightingPreset;
       for (const [id, btn] of this.lightingButtonMap) {
@@ -480,42 +767,36 @@ export class HUD {
 
     if (data.isPointerLocked !== this.lastPointerLocked) {
       this.lastPointerLocked = data.isPointerLocked;
-      this.pointerLockBtn.textContent = data.isPointerLocked
-        ? 'NO CURSOR: ON'
-        : 'NO CURSOR: OFF';
+      this.pointerLockBtn.textContent = data.isPointerLocked ? 'NO CURSOR: ON' : 'NO CURSOR: OFF';
       this.pointerLockBtn.classList.toggle('is-active', data.isPointerLocked);
       this.pointerLockBtn.setAttribute('aria-pressed', String(data.isPointerLocked));
     }
 
-    if (data.isAdminMode !== this.lastAdminMode || Math.round(data.adminFlySpeed) !== this.lastAdminSpeed) {
+    const roundedAdminSpeed = Math.round(data.adminFlySpeed);
+    if (data.isAdminMode !== this.lastAdminMode || roundedAdminSpeed !== this.lastAdminSpeed) {
       this.lastAdminMode = data.isAdminMode;
-      this.lastAdminSpeed = Math.round(data.adminFlySpeed);
+      this.lastAdminSpeed = roundedAdminSpeed;
       this.adminModeBtn.textContent = data.isAdminMode
-        ? 'ADMIN FREE-CAM: ON'
+        ? `ADMIN FREE-CAM: ON (${roundedAdminSpeed} M/S)`
         : 'ADMIN FREE-CAM: OFF';
       this.adminModeBtn.classList.toggle('is-active', data.isAdminMode);
       this.adminModeBtn.setAttribute('aria-pressed', String(data.isAdminMode));
       this.adminPillEl.hidden = !data.isAdminMode;
       if (data.isAdminMode) {
-        this.adminPillEl.textContent = `ADMIN FLY (${this.lastAdminSpeed} M/S) · F EXIT`;
-      }
-    }
-
-    if (data.mobileGuiEnabled !== this.lastMobileGui) {
-      this.lastMobileGui = data.mobileGuiEnabled;
-      this.mobileGuiBtn.textContent = data.mobileGuiEnabled
-        ? 'MOBILE GUI: ON'
-        : 'MOBILE GUI: OFF';
-      this.mobileGuiBtn.classList.toggle('is-active', data.mobileGuiEnabled);
-      this.mobileGuiBtn.setAttribute('aria-pressed', String(data.mobileGuiEnabled));
-      this.telemetryBoxEl.classList.toggle('is-mobile-lifted', data.mobileGuiEnabled);
-      if (!data.mobileGuiEnabled) {
-        this.releaseAllTouchPointers();
+        this.adminPillEl.textContent = `ADMIN FLY (${roundedAdminSpeed} M/S) · F EXIT`;
       }
       this.syncTouchOverlayVisibility();
     }
 
-    // 4. In-Game Telemetry (only update DOM when visible & value changed)
+    if (data.mobileGuiEnabled !== this.lastMobileGui) {
+      this.lastMobileGui = data.mobileGuiEnabled;
+      this.mobileGuiBtn.textContent = data.mobileGuiEnabled ? 'MOBILE GUI: ON' : 'MOBILE GUI: OFF';
+      this.mobileGuiBtn.classList.toggle('is-active', data.mobileGuiEnabled);
+      this.mobileGuiBtn.setAttribute('aria-pressed', String(data.mobileGuiEnabled));
+      this.syncTouchOverlayVisibility();
+    }
+
+    // 6. In-Game Telemetry
     if (data.screenMode !== 'playing') return;
 
     const speedText = String(Math.round(data.speedKmh));
@@ -553,8 +834,20 @@ export class HUD {
 
   public dispose(): void {
     this.releaseAllTouchPointers();
-    this.titlePlayBtn.removeEventListener('click', this.handlePlayClick);
-    this.titleSettingsBtn.removeEventListener('click', this.handleOpenSettingsClick);
+    for (const [, btn] of this.lobbyNavButtons) {
+      btn.removeEventListener('click', this.handleLobbyTabClick);
+    }
+    this.lobbyTopSettingsBtn.removeEventListener('click', this.handleOpenSettingsClick);
+    this.lobbyTopDriveBtn.removeEventListener('click', this.handlePlayClick);
+    this.lobbyHomeDriveBtn.removeEventListener('click', this.handlePlayClick);
+    this.lobbyGarageDriveBtn.removeEventListener('click', this.handlePlayClick);
+    this.lobbyMapsDriveBtn.removeEventListener('click', this.handlePlayClick);
+    this.lobbyHomeGarageBtn.removeEventListener('click', this.handleGoToGarageClick);
+    this.lobbyHomeMapsBtn.removeEventListener('click', this.handleGoToMapsClick);
+    this.garageVehicleListEl.removeEventListener('click', this.handleVehicleClick);
+    this.mapsListEl.removeEventListener('click', this.handleMapCardClick);
+    this.lobbySceneBarEl.removeEventListener('click', this.handleLobbySceneClick);
+
     this.vehicleCycleBtn.removeEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.removeEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.removeEventListener('click', this.handleCloseSettingsClick);
@@ -566,7 +859,6 @@ export class HUD {
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.removeEventListener('click', this.handleMobileGuiClick);
     this.vehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
-    this.titleVehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
@@ -579,24 +871,37 @@ export class HUD {
     }
 
     this.vehicleButtonMap.clear();
-    this.titleVehicleButtonMap.clear();
-    this.vehicleIds.length = 0;
+    this.garageVehicleButtonMap.clear();
+    this.mapCardButtonMap.clear();
+    this.lobbySceneButtonMap.clear();
     this.lightingButtonMap.clear();
     this.graphicsButtonMap.clear();
     this.touchButtonElements.length = 0;
     this.root.remove();
   }
 
+  private updateGarageSpecSheet(vehicleId: string): void {
+    const v = this.vehicleMap.get(vehicleId);
+    if (!v) return;
+    this.garageSpecNameEl.textContent = v.name;
+    this.garageSpecCatEl.textContent = v.category;
+    this.garageSpecMassEl.textContent = `${v.massKg} KG`;
+    this.garageSpecTorqueEl.textContent = `${v.maxTorqueNm} NM`;
+    this.garageSpecRedlineEl.textContent = `${v.redlineRpm.toLocaleString()} RPM`;
+    this.garageSpecDriveEl.textContent = `${v.driveType} · ${v.gears}G`;
+    this.garageBarAccelEl.style.width = `${v.accelRating}%`;
+    this.garageBarSpeedEl.style.width = `${v.topSpeedRating}%`;
+    this.garageBarHandlingEl.style.width = `${v.handlingRating}%`;
+  }
+
   private populateVehicleButtons(vehicles: readonly HudVehicleOption[]): void {
     this.vehicleGroupEl.textContent = '';
-    this.titleVehicleGroupEl.textContent = '';
+    this.garageVehicleListEl.textContent = '';
     this.vehicleButtonMap.clear();
-    this.titleVehicleButtonMap.clear();
-    this.vehicleIds.length = 0;
+    this.garageVehicleButtonMap.clear();
 
     for (const vehicle of vehicles) {
-      this.vehicleIds.push(vehicle.id);
-
+      // Settings Modal button
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'settings-seg-btn';
@@ -607,19 +912,74 @@ export class HUD {
       this.vehicleGroupEl.appendChild(btn);
       this.vehicleButtonMap.set(vehicle.id, btn);
 
-      const titlePill = document.createElement('button');
-      titlePill.type = 'button';
-      titlePill.className = 'title-vehicle-pill';
-      titlePill.dataset.vehicleId = vehicle.id;
-      titlePill.textContent = vehicle.name;
-      titlePill.title = `${vehicle.name} — ${vehicle.category}`;
-      titlePill.setAttribute('aria-pressed', 'false');
-      this.titleVehicleGroupEl.appendChild(titlePill);
-      this.titleVehicleButtonMap.set(vehicle.id, titlePill);
+      // Garage Showroom vehicle card
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'garage-vehicle-card';
+      card.dataset.vehicleId = vehicle.id;
+      card.setAttribute('aria-pressed', 'false');
+      card.innerHTML = `
+        <span class="garage-card-name">${vehicle.name}</span>
+        <span class="garage-card-cat">${vehicle.category}</span>
+      `;
+      this.garageVehicleListEl.appendChild(card);
+      this.garageVehicleButtonMap.set(vehicle.id, card);
     }
 
     this.vehicleGroupEl.addEventListener('click', this.handleVehicleClick);
-    this.titleVehicleGroupEl.addEventListener('click', this.handleVehicleClick);
+    this.garageVehicleListEl.addEventListener('click', this.handleVehicleClick);
+  }
+
+  private populateMapCards(maps: readonly MapConfig[]): void {
+    this.mapsListEl.textContent = '';
+    this.mapCardButtonMap.clear();
+
+    for (const m of maps) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = m.playable ? 'map-card' : 'map-card is-disabled';
+      card.dataset.mapId = m.id;
+      card.disabled = !m.playable;
+      card.setAttribute('aria-disabled', String(!m.playable));
+      card.setAttribute('aria-pressed', 'false');
+
+      const tagsHtml = m.highlights
+        .map((tag) => `<span class="map-tag">${tag}</span>`)
+        .join('');
+
+      card.innerHTML = `
+        <div class="map-card-top">
+          <div class="map-card-titles">
+            <span class="map-card-region">${m.region}</span>
+            <span class="map-card-name">${m.name}</span>
+          </div>
+          <span class="map-status-badge ${m.playable ? 'is-live' : ''}">${m.statusLabel}</span>
+        </div>
+        <p class="map-card-desc">${m.description}</p>
+        <div class="map-card-tags">${tagsHtml}</div>
+      `;
+
+      this.mapsListEl.appendChild(card);
+      this.mapCardButtonMap.set(m.id, card);
+    }
+
+    this.mapsListEl.addEventListener('click', this.handleMapCardClick);
+  }
+
+  private populateLobbySceneButtons(): void {
+    this.lobbySceneBarEl.textContent = '';
+    this.lobbySceneButtonMap.clear();
+    for (const id of LOBBY_SCENE_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'lobby-scene-btn';
+      btn.dataset.lobbyScene = id;
+      btn.textContent = LOBBY_SCENE_LABELS[id];
+      btn.setAttribute('aria-pressed', 'false');
+      this.lobbySceneBarEl.appendChild(btn);
+      this.lobbySceneButtonMap.set(id, btn);
+    }
+    this.lobbySceneBarEl.addEventListener('click', this.handleLobbySceneClick);
   }
 
   private populateLightingButtons(): void {
@@ -667,22 +1027,27 @@ export class HUD {
   }
 
   private syncTouchOverlayVisibility(): void {
-    const visible =
+    const showTouch =
       this.lastScreenMode === 'playing' &&
       Boolean(this.lastMobileGui) &&
-      !this.settingsOpen;
-    this.touchLayerEl.hidden = !visible;
+      !this.settingsOpen &&
+      !this.lastAdminMode;
+    this.touchLayerEl.hidden = !showTouch;
+    this.telemetryBoxEl.classList.toggle('is-mobile-lifted', showTouch);
+    if (!showTouch) {
+      this.releaseAllTouchPointers();
+    }
   }
 
   private releaseAllTouchPointers(): void {
     if (this.activePointers.size === 0) return;
-    const controlsToReset = new Set<TouchControlKey>();
+    const controlsToRelease = new Set<TouchControlKey>();
     for (const entry of this.activePointers.values()) {
       entry.btn.classList.remove('is-pressed');
-      controlsToReset.add(entry.control);
+      controlsToRelease.add(entry.control);
     }
     this.activePointers.clear();
-    for (const control of controlsToReset) {
+    for (const control of controlsToRelease) {
       this.callbacks.onTouchControl?.(control, false);
     }
   }
@@ -704,7 +1069,7 @@ export class HUD {
     try {
       btn.setPointerCapture(event.pointerId);
     } catch {
-      // Ignore pointer capture errors on synthetic events
+      // Ignore synthetic pointer events
     }
 
     this.activePointers.set(event.pointerId, { control, btn });
@@ -727,14 +1092,51 @@ export class HUD {
     event.preventDefault();
   };
 
+  private readonly handleLobbyTabClick = (event: MouseEvent): void => {
+    const btn = event.currentTarget;
+    if (!(btn instanceof HTMLButtonElement)) return;
+    btn.blur();
+    const tab = btn.dataset.lobbyTab as LobbyTab | undefined;
+    if (tab) this.setLobbyTab(tab, true);
+  };
+
+  private readonly handleGoToGarageClick = (): void => {
+    this.lobbyHomeGarageBtn.blur();
+    this.setLobbyTab('garage', true);
+  };
+
+  private readonly handleGoToMapsClick = (): void => {
+    this.lobbyHomeMapsBtn.blur();
+    this.setLobbyTab('maps', true);
+  };
+
+  private readonly handleLobbySceneClick = (event: MouseEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest<HTMLButtonElement>('[data-lobby-scene]');
+    if (!btn) return;
+    btn.blur();
+    const scene = btn.dataset.lobbyScene as LobbySceneId | undefined;
+    if (scene) this.callbacks.onSelectLobbyScene?.(scene);
+  };
+
+  private readonly handleMapCardClick = (event: MouseEvent): void => {
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest<HTMLButtonElement>('[data-map-id]');
+    if (!btn || btn.disabled) return;
+    btn.blur();
+    const id = btn.dataset.mapId;
+    if (id) this.callbacks.onSelectMap?.(id);
+  };
+
   private readonly handlePlayClick = (): void => {
-    this.titlePlayBtn.blur();
     this.setSettingsOpen(false);
     this.callbacks.onPlay?.();
   };
 
   private readonly handleOpenSettingsClick = (): void => {
-    this.titleSettingsBtn.blur();
+    this.lobbyTopSettingsBtn.blur();
     this.settingsTriggerBtn.blur();
     this.setSettingsOpen(true);
   };
@@ -753,14 +1155,17 @@ export class HUD {
   private readonly handleBackToTitleClick = (): void => {
     this.backToTitleBtn.blur();
     this.setSettingsOpen(false);
+    this.setLobbyTab('home', true);
     this.callbacks.onBackToTitle?.();
   };
 
   private readonly handleVehicleClick = (event: MouseEvent): void => {
     const target = event.target;
-    if (!(target instanceof HTMLButtonElement)) return;
-    target.blur();
-    const id = target.dataset.vehicleId;
+    if (!(target instanceof HTMLElement)) return;
+    const btn = target.closest<HTMLButtonElement>('[data-vehicle-id]');
+    if (!btn) return;
+    btn.blur();
+    const id = btn.dataset.vehicleId;
     if (id) this.callbacks.onSelectVehicle?.(id);
   };
 
@@ -800,7 +1205,6 @@ export class HUD {
 
   private readonly handlePointerLockClick = (): void => {
     this.pointerLockBtn.blur();
-    // Close settings modal cleanly before engaging Pointer Lock so cursor locks to canvas
     if (!this.lastPointerLocked) {
       this.setSettingsOpen(false);
     }

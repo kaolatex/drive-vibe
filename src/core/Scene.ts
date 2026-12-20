@@ -64,7 +64,7 @@ function detectDefaultGraphicsQuality(): GraphicsQuality {
 
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
-const SHADOW_RANGE = 46;
+const SHADOW_RANGE = 62;
 
 interface CachedSky {
   background: THREE.Texture;
@@ -234,15 +234,15 @@ export class Scene {
     this.sunLight.position.copy(this.activeSunOffset);
     this.sunLight.castShadow = profile.shadowsEnabled;
     this.sunLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 260;
+    this.sunLight.shadow.camera.near = 4;
+    this.sunLight.shadow.camera.far = 280;
     this.sunLight.shadow.camera.left = -SHADOW_RANGE;
     this.sunLight.shadow.camera.right = SHADOW_RANGE;
     this.sunLight.shadow.camera.top = SHADOW_RANGE;
     this.sunLight.shadow.camera.bottom = -SHADOW_RANGE;
-    this.sunLight.shadow.bias = -0.0003;
-    this.sunLight.shadow.normalBias = 0.018;
-    this.sunLight.shadow.radius = 2.4;
+    this.sunLight.shadow.bias = -0.00022;
+    this.sunLight.shadow.normalBias = 0.024;
+    this.sunLight.shadow.radius = 2.6;
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
