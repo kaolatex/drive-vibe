@@ -101,7 +101,6 @@ export class HUD {
   private readonly lobbyNavButtons = new Map<LobbyTab, HTMLButtonElement>();
   private readonly lobbyViewPanels = new Map<LobbyTab, HTMLElement>();
   private readonly lobbyTopSettingsBtn: HTMLButtonElement;
-  private readonly lobbyTopDriveBtn: HTMLButtonElement;
   private readonly lobbyHomeDriveBtn: HTMLButtonElement;
   private readonly lobbyHomeGarageBtn: HTMLButtonElement;
   private readonly lobbyHomeMapsBtn: HTMLButtonElement;
@@ -237,11 +236,6 @@ export class HUD {
               <span>SETTINGS</span>
             </button>
           </nav>
-
-          <button type="button" class="lobby-drive-cta" data-ui="lobby-top-drive" hidden>
-            <span>DRIVE</span>
-            <span aria-hidden="true">→</span>
-          </button>
         </header>
 
         <!-- TAB 1: HOME HERO VIEW -->
@@ -659,7 +653,6 @@ export class HUD {
       this.lobbyViewPanels.set(tab, this.query(`[data-lobby-view="${tab}"]`));
     }
     this.lobbyTopSettingsBtn = this.query('[data-ui="lobby-settings-btn"]') as HTMLButtonElement;
-    this.lobbyTopDriveBtn = this.query('[data-ui="lobby-top-drive"]') as HTMLButtonElement;
     this.lobbyHomeDriveBtn = this.query('[data-ui="lobby-home-drive"]') as HTMLButtonElement;
     this.lobbyHomeGarageBtn = this.query('[data-ui="lobby-home-garage"]') as HTMLButtonElement;
     this.lobbyHomeMapsBtn = this.query('[data-ui="lobby-home-maps"]') as HTMLButtonElement;
@@ -728,7 +721,6 @@ export class HUD {
       btn.addEventListener('click', this.handleLobbyTabClick);
     }
     this.lobbyTopSettingsBtn.addEventListener('click', this.handleOpenSettingsClick);
-    this.lobbyTopDriveBtn.addEventListener('click', this.handlePlayClick);
     this.lobbyHomeDriveBtn.addEventListener('click', this.handlePlayClick);
     this.lobbyGarageDriveBtn.addEventListener('click', this.handlePlayClick);
     this.lobbyMapsDriveBtn.addEventListener('click', this.handlePlayClick);
@@ -769,8 +761,6 @@ export class HUD {
 
     // Lighten the vignette in Garage & Maps so the 3D vehicle and aerial map shine crisply
     this.lobbyVignetteEl.classList.toggle('is-subtle', tab !== 'home');
-    // Single primary CTA rule: hide redundant topbar DRIVE button on HOME (where hero DRIVE NOW lives)
-    this.lobbyTopDriveBtn.hidden = tab === 'home';
 
     if (syncCamera) {
       const targetScene: LobbySceneId =
@@ -996,7 +986,6 @@ export class HUD {
       btn.removeEventListener('click', this.handleLobbyTabClick);
     }
     this.lobbyTopSettingsBtn.removeEventListener('click', this.handleOpenSettingsClick);
-    this.lobbyTopDriveBtn.removeEventListener('click', this.handlePlayClick);
     this.lobbyHomeDriveBtn.removeEventListener('click', this.handlePlayClick);
     this.lobbyGarageDriveBtn.removeEventListener('click', this.handlePlayClick);
     this.lobbyMapsDriveBtn.removeEventListener('click', this.handlePlayClick);

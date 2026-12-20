@@ -191,36 +191,6 @@ body,
   background: rgba(255, 255, 255, 0.05);
 }
 
-.lobby-drive-cta {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 24px;
-  background: #ffffff;
-  color: #0b0d10;
-  border: 1px solid #ffffff;
-  box-shadow: 5px 4px 0 var(--fh-accent);
-  font-family: var(--font-display);
-  font-style: italic;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: 0.16em;
-  transform: skewX(var(--fh-skew));
-  cursor: pointer;
-  transition: background-color 140ms ease, transform 180ms var(--fh-spring), box-shadow 180ms var(--fh-spring);
-}
-
-.lobby-drive-cta:hover {
-  background: #ffffff;
-  transform: skewX(var(--fh-skew)) translate(-2px, -2px);
-  box-shadow: 7px 6px 0 var(--fh-accent);
-}
-
-.lobby-drive-cta[hidden] {
-  display: none;
-}
-
 /* Middle Contextual Views */
 .lobby-view {
   position: relative;
