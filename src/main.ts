@@ -155,11 +155,12 @@ function bootstrap(): void {
     minimap.setMobileLayout(mobileGuiEnabled);
   };
 
-  const returnToTitleScreen = (): void => {
+  const returnToTitleScreen = (targetScene: LobbySceneId = 'showcase'): void => {
     screenMode = 'title';
     input.clearTouchControls();
     minimap.setExpanded(false);
     minimap.setVisible(false);
+    camera.setLobbyScene(targetScene);
     camera.setTitleShowcase(true);
     placeVehicleAtShowcase();
   };
@@ -193,7 +194,8 @@ function bootstrap(): void {
 
   const hud = new HUD(container, vehicleOptions, MAP_CATALOG, {
     onPlay: enterPlayingMode,
-    onBackToTitle: returnToTitleScreen,
+    onBackToTitle: () => returnToTitleScreen('showcase'),
+    onOpenGarage: () => returnToTitleScreen('garage'),
     onSettingsOpenChange: (open) => {
       if (open) {
         input.clearTouchControls();

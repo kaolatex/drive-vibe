@@ -24,6 +24,7 @@ export interface HudVehicleOption {
 export interface HudCallbacks {
   onPlay?: () => void;
   onBackToTitle?: () => void;
+  onOpenGarage?: () => void;
   onSettingsOpenChange?: (open: boolean) => void;
   onSelectVehicle?: (vehicleId: string) => void;
   onSelectMap?: (mapId: string) => void;
@@ -91,7 +92,6 @@ export class HUD {
   private readonly root: HTMLDivElement;
   private readonly callbacks: HudCallbacks;
   private readonly vehicleMap = new Map<string, HudVehicleOption>();
-  private readonly vehicleIds: string[] = [];
 
   // Unified Lobby elements
   private readonly lobbyLayerEl: HTMLElement;
@@ -128,8 +128,6 @@ export class HUD {
 
   // Minimal In-Game HUD elements
   private readonly inGameLayerEl: HTMLElement;
-  private readonly vehicleCycleBtn: HTMLButtonElement;
-  private readonly vehicleCycleLabelEl: HTMLElement;
   private readonly settingsTriggerBtn: HTMLButtonElement;
   private readonly adminPillEl: HTMLElement;
   private readonly speedValueEl: HTMLElement;
@@ -139,11 +137,11 @@ export class HUD {
   private readonly driftBadgeEl: HTMLElement;
   private readonly telemetryBoxEl: HTMLElement;
 
-  // Unified Settings Modal elements
+  // Unified Settings Modal elements (System & Environment ONLY — zero vehicle duplication)
   private readonly settingsBackdropEl: HTMLElement;
   private readonly settingsCloseBtn: HTMLButtonElement;
+  private readonly settingsGarageBtn: HTMLButtonElement;
   private readonly backToTitleBtn: HTMLButtonElement;
-  private readonly vehicleGroupEl: HTMLElement;
   private readonly lightingGroupEl: HTMLElement;
   private readonly graphicsGroupEl: HTMLElement;
   private readonly muteToggleBtn: HTMLButtonElement;
@@ -153,7 +151,6 @@ export class HUD {
   private readonly adminModeBtn: HTMLButtonElement;
   private readonly mobileGuiBtn: HTMLButtonElement;
 
-  private readonly vehicleButtonMap = new Map<string, HTMLButtonElement>();
   private readonly lightingButtonMap = new Map<LightingPresetId, HTMLButtonElement>();
   private readonly graphicsButtonMap = new Map<GraphicsQuality, HTMLButtonElement>();
 
@@ -198,7 +195,6 @@ export class HUD {
     this.callbacks = callbacks;
     for (const v of vehicles) {
       this.vehicleMap.set(v.id, v);
-      this.vehicleIds.push(v.id);
     }
 
     this.root = document.createElement('div');
@@ -235,7 +231,7 @@ export class HUD {
             </button>
           </nav>
 
-          <button type="button" class="lobby-drive-cta" data-ui="lobby-top-drive">
+          <button type="button" class="lobby-drive-cta" data-ui="lobby-top-drive" hidden>
             <span>DRIVE</span>
             <span aria-hidden="true">→</span>
           </button>
@@ -380,20 +376,10 @@ export class HUD {
         </footer>
       </section>
 
-      <!-- 2. ULTRA-CLEAN IN-GAME HUD -->
+      <!-- 2. ULTRA-CLEAN IN-GAME HUD (Low Foveal Load — Telemetry + Menu Only) -->
       <div class="hud-overlay" data-ui="ingame-hud" hidden>
         <div class="hud-top-right">
           <div class="hud-admin-pill" data-ui="admin-pill" hidden>ADMIN FLY · F TO EXIT</div>
-          <button
-            type="button"
-            class="hud-vehicle-btn"
-            data-ui="vehicle-cycle"
-            aria-label="Switch Vehicle"
-            title="Switch Vehicle (Click to cycle)"
-          >
-            <span class="hud-vehicle-label" data-ui="vehicle-cycle-label">—</span>
-            <span class="hud-vehicle-swap" aria-hidden="true">⇄</span>
-          </button>
           <button
             type="button"
             class="hud-settings-btn"
@@ -459,11 +445,6 @@ export class HUD {
 
           <div class="settings-body">
             <div class="settings-section">
-              <div class="settings-label">VEHICLE</div>
-              <div class="settings-segmented" data-ui="settings-vehicles" role="group" aria-label="Select vehicle"></div>
-            </div>
-
-            <div class="settings-section">
               <div class="settings-label">LIGHTING / ENVIRONMENT</div>
               <div class="settings-segmented" data-ui="settings-lighting" role="group" aria-label="Select lighting preset"></div>
             </div>
@@ -516,9 +497,14 @@ export class HUD {
           </div>
 
           <footer class="settings-footer">
-            <button type="button" class="settings-footer-btn settings-back-btn" data-ui="back-to-title" hidden>
-              ← BACK TO LOBBY
-            </button>
+            <div class="settings-footer-actions">
+              <button type="button" class="settings-footer-btn settings-back-btn" data-ui="settings-garage" hidden>
+                GARAGE
+              </button>
+              <button type="button" class="settings-footer-btn settings-back-btn" data-ui="back-to-title" hidden>
+                ← LOBBY
+              </button>
+            </div>
             <span class="settings-shortcuts-hint">C CAM · M MAP · F ADMIN · ESC MENU</span>
           </footer>
         </div>
@@ -563,8 +549,6 @@ export class HUD {
 
     // Bind In-Game & Settings DOM references
     this.inGameLayerEl = this.query('[data-ui="ingame-hud"]');
-    this.vehicleCycleBtn = this.query('[data-ui="vehicle-cycle"]') as HTMLButtonElement;
-    this.vehicleCycleLabelEl = this.query('[data-ui="vehicle-cycle-label"]');
     this.settingsTriggerBtn = this.query('[data-ui="settings-trigger"]') as HTMLButtonElement;
     this.adminPillEl = this.query('[data-ui="admin-pill"]');
     this.telemetryBoxEl = this.query('[data-ui="telemetry-box"]');
@@ -576,8 +560,8 @@ export class HUD {
 
     this.settingsBackdropEl = this.query('[data-ui="settings-backdrop"]');
     this.settingsCloseBtn = this.query('[data-ui="settings-close"]') as HTMLButtonElement;
+    this.settingsGarageBtn = this.query('[data-ui="settings-garage"]') as HTMLButtonElement;
     this.backToTitleBtn = this.query('[data-ui="back-to-title"]') as HTMLButtonElement;
-    this.vehicleGroupEl = this.query('[data-ui="settings-vehicles"]');
     this.lightingGroupEl = this.query('[data-ui="settings-lighting"]');
     this.graphicsGroupEl = this.query('[data-ui="settings-graphics"]');
     this.muteToggleBtn = this.query('[data-ui="settings-mute"]') as HTMLButtonElement;
@@ -608,10 +592,10 @@ export class HUD {
     this.lobbyHomeMapsBtn.addEventListener('click', this.handleGoToMapsClick);
 
     // Wire In-Game & Settings listeners
-    this.vehicleCycleBtn.addEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.addEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.addEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.addEventListener('click', this.handleBackdropClick);
+    this.settingsGarageBtn.addEventListener('click', this.handleOpenGarageFromSettings);
     this.backToTitleBtn.addEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.addEventListener('click', this.handleMuteClick);
     this.volumeSliderEl.addEventListener('input', this.handleVolumeInput);
@@ -637,6 +621,8 @@ export class HUD {
 
     // Lighten the vignette in Garage & Maps so the 3D vehicle and aerial map shine crisply
     this.lobbyVignetteEl.classList.toggle('is-subtle', tab !== 'home');
+    // Single primary CTA rule: hide redundant topbar DRIVE button on HOME (where hero DRIVE NOW lives)
+    this.lobbyTopDriveBtn.hidden = tab === 'home';
 
     if (syncCamera) {
       const targetScene: LobbySceneId =
@@ -671,6 +657,7 @@ export class HUD {
       const isLobby = data.screenMode === 'title';
       this.lobbyLayerEl.hidden = !isLobby;
       this.inGameLayerEl.hidden = isLobby;
+      this.settingsGarageBtn.hidden = isLobby;
       this.backToTitleBtn.hidden = isLobby;
       if (isLobby) {
         this.releaseAllTouchPointers();
@@ -707,7 +694,6 @@ export class HUD {
     if (data.vehicleName !== this.lastVehicleName) {
       this.lastVehicleName = data.vehicleName;
       this.lobbyHomeVehicleEl.textContent = data.vehicleName;
-      this.vehicleCycleLabelEl.textContent = data.vehicleName;
     }
     if (data.vehicleCategory !== this.lastVehicleCategory) {
       this.lastVehicleCategory = data.vehicleCategory;
@@ -716,11 +702,6 @@ export class HUD {
 
     if (data.vehicleId !== this.lastVehicleId) {
       this.lastVehicleId = data.vehicleId;
-      for (const [id, btn] of this.vehicleButtonMap) {
-        const active = id === data.vehicleId;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', String(active));
-      }
       for (const [id, btn] of this.garageVehicleButtonMap) {
         const active = id === data.vehicleId;
         btn.classList.toggle('is-active', active);
@@ -848,17 +829,16 @@ export class HUD {
     this.mapsListEl.removeEventListener('click', this.handleMapCardClick);
     this.lobbySceneBarEl.removeEventListener('click', this.handleLobbySceneClick);
 
-    this.vehicleCycleBtn.removeEventListener('click', this.handleVehicleCycleClick);
     this.settingsTriggerBtn.removeEventListener('click', this.handleOpenSettingsClick);
     this.settingsCloseBtn.removeEventListener('click', this.handleCloseSettingsClick);
     this.settingsBackdropEl.removeEventListener('click', this.handleBackdropClick);
+    this.settingsGarageBtn.removeEventListener('click', this.handleOpenGarageFromSettings);
     this.backToTitleBtn.removeEventListener('click', this.handleBackToTitleClick);
     this.muteToggleBtn.removeEventListener('click', this.handleMuteClick);
     this.volumeSliderEl.removeEventListener('input', this.handleVolumeInput);
     this.pointerLockBtn.removeEventListener('click', this.handlePointerLockClick);
     this.adminModeBtn.removeEventListener('click', this.handleAdminClick);
     this.mobileGuiBtn.removeEventListener('click', this.handleMobileGuiClick);
-    this.vehicleGroupEl.removeEventListener('click', this.handleVehicleClick);
     this.lightingGroupEl.removeEventListener('click', this.handleLightingClick);
     this.graphicsGroupEl.removeEventListener('click', this.handleGraphicsClick);
 
@@ -870,7 +850,6 @@ export class HUD {
       btn.removeEventListener('contextmenu', this.preventContextMenu);
     }
 
-    this.vehicleButtonMap.clear();
     this.garageVehicleButtonMap.clear();
     this.mapCardButtonMap.clear();
     this.lobbySceneButtonMap.clear();
@@ -895,24 +874,11 @@ export class HUD {
   }
 
   private populateVehicleButtons(vehicles: readonly HudVehicleOption[]): void {
-    this.vehicleGroupEl.textContent = '';
     this.garageVehicleListEl.textContent = '';
-    this.vehicleButtonMap.clear();
     this.garageVehicleButtonMap.clear();
 
     for (const vehicle of vehicles) {
-      // Settings Modal button
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'settings-seg-btn';
-      btn.dataset.vehicleId = vehicle.id;
-      btn.textContent = vehicle.name;
-      btn.title = `${vehicle.name} — ${vehicle.category}`;
-      btn.setAttribute('aria-pressed', 'false');
-      this.vehicleGroupEl.appendChild(btn);
-      this.vehicleButtonMap.set(vehicle.id, btn);
-
-      // Garage Showroom vehicle card
+      // Garage Showroom vehicle card (Single Source of Truth for vehicle switching)
       const card = document.createElement('button');
       card.type = 'button';
       card.className = 'garage-vehicle-card';
@@ -926,7 +892,6 @@ export class HUD {
       this.garageVehicleButtonMap.set(vehicle.id, card);
     }
 
-    this.vehicleGroupEl.addEventListener('click', this.handleVehicleClick);
     this.garageVehicleListEl.addEventListener('click', this.handleVehicleClick);
   }
 
@@ -1152,6 +1117,13 @@ export class HUD {
     }
   };
 
+  private readonly handleOpenGarageFromSettings = (): void => {
+    this.settingsGarageBtn.blur();
+    this.setSettingsOpen(false);
+    this.setLobbyTab('garage', true);
+    this.callbacks.onOpenGarage?.();
+  };
+
   private readonly handleBackToTitleClick = (): void => {
     this.backToTitleBtn.blur();
     this.setSettingsOpen(false);
@@ -1167,14 +1139,6 @@ export class HUD {
     btn.blur();
     const id = btn.dataset.vehicleId;
     if (id) this.callbacks.onSelectVehicle?.(id);
-  };
-
-  private readonly handleVehicleCycleClick = (): void => {
-    this.vehicleCycleBtn.blur();
-    if (this.vehicleIds.length < 2) return;
-    const currIdx = this.vehicleIds.indexOf(this.lastVehicleId);
-    const nextId = this.vehicleIds[(currIdx + 1) % this.vehicleIds.length];
-    if (nextId) this.callbacks.onSelectVehicle?.(nextId);
   };
 
   private readonly handleLightingClick = (event: MouseEvent): void => {
