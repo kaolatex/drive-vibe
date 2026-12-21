@@ -53,6 +53,24 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
           'สแกน QR Code ในแท็บ CONTROLS เพื่อใช้มือถือเป็นพวงมาลัยไร้สาย (Analog/Gyro) พร้อมหน้าปัดไมล์และเกียร์เรียลไทม์ผ่าน WebRTC',
       },
       {
+        badge: 'NEW',
+        title: 'Pacejka Drift Physics & Counter-Steer Assist',
+        description:
+          'อัปเกรดฟิสิกส์ดริฟต์ด้วยกราฟแรงยึดเกาะแบบ Pacejka, Weight Transfer และ Counter-Steer Assist พร้อมจูนนิสัยแยกเฉพาะ S15 SPEC-R (RWD), R35 NISMO (AWD) และ BMW S1000RR',
+      },
+      {
+        badge: 'NEW',
+        title: 'Tire Smoke, Skidmarks & Tire Screech',
+        description:
+          'เพิ่มควันยางและรอยยางดำบนถนน (แยก 2 ล้อหลังสำหรับรถยนต์ / 1 ล้อหลังสำหรับมอเตอร์ไซค์) พร้อมเสียงยางเอี๊ยดที่แปรผันตามมุมดริฟต์และความเร็ว แบบเบาเครื่องสำหรับ iPad/มือถือ',
+      },
+      {
+        badge: 'IMPROVED',
+        title: 'Camera Stability & Off-Road Grounding',
+        description:
+          'ลดอาการจอสั่นที่ความเร็วสูงด้วย fixed-timestep interpolation และ micro-vibration แบบจำกัดเพดาน พร้อมแก้รถลอยบนเนินหญ้าและปรับแรงต้าน/แรงยึดเกาะข้ามขอบถนนให้นุ่มนวลขึ้น',
+      },
+      {
         badge: 'ROADMAP',
         title: 'Bangsaen Coast (In Dev)',
         description:
