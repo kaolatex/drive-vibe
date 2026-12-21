@@ -66,6 +66,12 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       },
       {
         badge: 'IMPROVED',
+        title: 'Vibe Lighting, Clearcoat Paint & Contact AO',
+        description:
+          'เพิ่มดวงอาทิตย์จริงพร้อม Mie Corona และ Selective Bloom (กันหลังคารถขาวฟุ้ง), วัสดุสีรถ Clearcoat + กระจกเข้ม + เงาติดพื้น Contact AO, Foliage Vertical AO/Rim Light, ถนนสะท้อนแสงแดดมุมต่ำ และ Color Grading พร้อมแก้คอขวด FPS ช่วง Sunset บน iPad',
+      },
+      {
+        badge: 'IMPROVED',
         title: 'Unified Sun Cycle, Reflections & Mobile Performance',
         description:
           'รวมแหล่งกำเนิดแสงดวงอาทิตย์จุดเดียวเชื่อมท้องฟ้า แดด หมอก เงาสะท้อนตัวรถ (angle-triggered PMREM) และเงาตามรถแบบ texel-snapped พร้อมเพิ่มความลื่นไหลด้วย Half-Res Bloom, Pixel Ratio cap และตัดเงาต้นไม้ระยะไกล/ไฟอุโมงค์นอกระยะ',
