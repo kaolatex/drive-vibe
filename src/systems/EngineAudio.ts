@@ -12,6 +12,8 @@ export interface EngineAudioTelemetry {
   speed: number;
   gearChanged: boolean;
   isDrifting: boolean;
+  /** Signed chassis drift angle in degrees (used for smooth tire screech pitch & volume) */
+  driftAngle: number;
 }
 
 export type AudioPlaybackMode = 'locked' | 'sample' | 'synth';
@@ -57,6 +59,7 @@ export class EngineAudio {
 
   // User-controlled mix state
   private muted = false;
+  private paused = false;
   private masterVolume: number;
 
   // Shared master & engine bus nodes
@@ -81,6 +84,10 @@ export class EngineAudio {
 
   private driftSource: AudioBufferSourceNode | null = null;
   private driftFilter: BiquadFilterNode | null = null;
+  private driftHarmonicFilter: BiquadFilterNode | null = null;
+  private driftHarmonicGain: GainNode | null = null;
+  private driftLfo: OscillatorNode | null = null;
+  private driftLfoGain: GainNode | null = null;
   private driftGain: GainNode | null = null;
 
   private windSource: AudioBufferSourceNode | null = null;
@@ -117,6 +124,17 @@ export class EngineAudio {
   public setMuted(muted: boolean): void {
     this.muted = muted;
     this.applyMasterGain();
+  }
+
+  /** Silences tire screech immediately while paused (Settings / Title / Admin Free-Cam). */
+  public setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused && this.ctx && this.ctx.state === 'running') {
+      const now = this.ctx.currentTime;
+      this.driftGain?.gain.setTargetAtTime(0, now, 0.015);
+      this.driftHarmonicGain?.gain.setTargetAtTime(0, now, 0.015);
+    }
   }
 
   public setMasterVolume(vol: number): void {
@@ -195,8 +213,8 @@ export class EngineAudio {
     // Exhaust backfire / overrun pops on abrupt throttle lift above 65% redline
     this.updateExhaustBackfire(rpmRatio, throttle, dt, now);
 
-    // Subtle tire screech when drifting at speed
-    this.updateDriftAudio(telemetry.isDrifting, telemetry.speed, now);
+    // Multi-band resonant tire screech modulated smoothly by drift angle & speed
+    this.updateDriftAudio(telemetry.isDrifting, telemetry.driftAngle, telemetry.speed, now);
 
     // Aerodynamic wind rush fading in above 80 KM/H
     this.updateWindAudio(telemetry.speed, now);
@@ -222,13 +240,22 @@ export class EngineAudio {
     this.turboFilter = null;
     this.turboGain = null;
 
-    // Disconnect and stop tire drift layer
+    // Disconnect and stop tire drift screech layer
     this.safeStopSource(this.driftSource);
+    this.safeStopSource(this.driftLfo);
     this.safeDisconnect(this.driftSource);
+    this.safeDisconnect(this.driftLfo);
+    this.safeDisconnect(this.driftLfoGain);
     this.safeDisconnect(this.driftFilter);
+    this.safeDisconnect(this.driftHarmonicFilter);
+    this.safeDisconnect(this.driftHarmonicGain);
     this.safeDisconnect(this.driftGain);
     this.driftSource = null;
+    this.driftLfo = null;
+    this.driftLfoGain = null;
     this.driftFilter = null;
+    this.driftHarmonicFilter = null;
+    this.driftHarmonicGain = null;
     this.driftGain = null;
 
     // Disconnect and stop wind noise layer
@@ -342,21 +369,52 @@ export class EngineAudio {
     source.buffer = this.noiseBuffer;
     source.loop = true;
 
+    // Primary resonant rubber screech band (~1.0 - 1.9 kHz)
     const filter = ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = 1050;
-    filter.Q.value = 4.5;
+    filter.frequency.value = 1120;
+    filter.Q.value = 8.5;
+
+    // Secondary high-frequency harmonic squeal (~2.1 - 3.1 kHz) for realistic flexing tire howl
+    const harmonicFilter = ctx.createBiquadFilter();
+    harmonicFilter.type = 'bandpass';
+    harmonicFilter.frequency.value = 2280;
+    harmonicFilter.Q.value = 11.0;
+
+    const harmonicGain = ctx.createGain();
+    harmonicGain.gain.value = 0;
+
+    // Subtle organic pitch shimmer so sustained drifts don't sound static
+    const lfo = ctx.createOscillator();
+    lfo.type = 'sine';
+    lfo.frequency.value = 7.2;
+
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0;
 
     const gain = ctx.createGain();
     gain.gain.value = 0;
 
     source.connect(filter);
+    source.connect(harmonicFilter);
     filter.connect(gain);
+    harmonicFilter.connect(harmonicGain);
+    harmonicGain.connect(this.masterGain);
     gain.connect(this.masterGain);
+
+    lfo.connect(lfoGain);
+    lfoGain.connect(filter.frequency);
+    lfoGain.connect(harmonicFilter.frequency);
+
     source.start();
+    lfo.start();
 
     this.driftSource = source;
     this.driftFilter = filter;
+    this.driftHarmonicFilter = harmonicFilter;
+    this.driftHarmonicGain = harmonicGain;
+    this.driftLfo = lfo;
+    this.driftLfoGain = lfoGain;
     this.driftGain = gain;
   }
 
@@ -730,15 +788,43 @@ export class EngineAudio {
     source.stop(now + duration + 0.02);
   }
 
-  private updateDriftAudio(isDrifting: boolean, speedKmh: number, now: number): void {
+  private updateDriftAudio(
+    isDrifting: boolean,
+    driftAngleDeg: number,
+    speedKmh: number,
+    now: number,
+  ): void {
     if (!this.driftGain || !this.driftFilter) return;
 
-    const speedFactor = this.clamp((speedKmh - 14) / 80, 0, 1);
-    const targetGain = isDrifting ? 0.04 + speedFactor * 0.11 : 0;
-    const targetFreq = 880 + speedFactor * 520;
+    // Immediately hush tire screech when paused or nearly stationary
+    if (this.paused || speedKmh < 8) {
+      this.driftGain.gain.setTargetAtTime(0, now, 0.015);
+      this.driftHarmonicGain?.gain.setTargetAtTime(0, now, 0.015);
+      this.driftLfoGain?.gain.setTargetAtTime(0, now, 0.02);
+      return;
+    }
 
-    this.driftGain.gain.setTargetAtTime(targetGain, now, isDrifting ? 0.06 : 0.1);
-    this.driftFilter.frequency.setTargetAtTime(targetFreq, now, 0.08);
+    const absAngle = Math.abs(driftAngleDeg);
+    const angleNorm = this.clamp((absAngle - 5.5) / 38, 0, 1);
+    const speedNorm = this.clamp((speedKmh - 12) / 88, 0, 1);
+    const active = isDrifting && absAngle >= 5.5;
+
+    const intensity = active
+      ? Math.pow(angleNorm, 0.82) * (0.3 + speedNorm * 0.7)
+      : 0;
+
+    const targetGain = intensity * 0.165;
+    const targetHarmonicGain = intensity * intensity * 0.072;
+    const targetBaseFreq = 1080 + speedNorm * 460 + angleNorm * 380;
+    const targetHarmFreq = 2160 + speedNorm * 580 + angleNorm * 480;
+    const targetLfoDepth = active ? 28 + intensity * 72 : 0;
+
+    const ampTimeConst = active ? 0.06 : 0.115;
+    this.driftGain.gain.setTargetAtTime(targetGain, now, ampTimeConst);
+    this.driftHarmonicGain?.gain.setTargetAtTime(targetHarmonicGain, now, ampTimeConst);
+    this.driftFilter.frequency.setTargetAtTime(targetBaseFreq, now, 0.075);
+    this.driftHarmonicFilter?.frequency.setTargetAtTime(targetHarmFreq, now, 0.075);
+    this.driftLfoGain?.gain.setTargetAtTime(targetLfoDepth, now, 0.06);
   }
 
   /**

@@ -65,6 +65,7 @@ export class Vehicle {
     speed: 0,
     gearChanged: false,
     isDrifting: false,
+    driftAngle: 0,
   };
 
   constructor(config: VehicleConfig) {
@@ -117,6 +118,10 @@ export class Vehicle {
 
   public setAudioMuted(muted: boolean): void {
     this.audio.setMuted(muted);
+  }
+
+  public setAudioPaused(paused: boolean): void {
+    this.audio.setPaused(paused);
   }
 
   public isAudioMuted(): boolean {
@@ -260,6 +265,7 @@ export class Vehicle {
     this.audioTelemetry.speed = state.speedKmh;
     this.audioTelemetry.gearChanged = this.physics.consumeGearChanged();
     this.audioTelemetry.isDrifting = state.isDrifting;
+    this.audioTelemetry.driftAngle = state.driftAngle;
 
     this.audio.update(this.audioTelemetry, dt);
   }

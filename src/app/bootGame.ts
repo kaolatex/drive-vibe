@@ -7,6 +7,7 @@ import { Scene, type GraphicsQuality } from '../core/Scene';
 import { DEFAULT_MAP_ID, getMapConfig, MAP_CATALOG } from '../data/maps';
 import { DEFAULT_VEHICLE_ID, getVehicleConfig, listVehicles } from '../data/vehicles';
 import { Vehicle } from '../entities/Vehicle';
+import { DriftEffects } from '../systems/DriftEffects';
 import {
   PhoneControllerHost,
   type PhoneConnectionStatus,
@@ -98,6 +99,9 @@ export function bootGame(): void {
   activeVehicle.setAudioMasterVolume(masterVolume);
   scene.add(activeVehicle.root);
 
+  const driftEffects = new DriftEffects();
+  scene.add(driftEffects.root);
+
   const syncVehicleGroundSampler = (): void => {
     activeVehicle.setGroundSampler(worldManager.getGroundSampler());
   };
@@ -125,6 +129,7 @@ export function bootGame(): void {
       const y = sampler ? sampler(target.x, target.z).height : 0;
       const dest = new THREE.Vector3(target.x, y, target.z);
       activeVehicle.setPose(dest, target.heading);
+      driftEffects.breakMarks();
       camera.snapToHeading(target.heading);
       if (camera.isAdminMode()) {
         camera.teleportAdminNear(dest, target.heading);
@@ -161,6 +166,7 @@ export function bootGame(): void {
           new THREE.Vector3(poses.spawn.x, poses.spawn.y, poses.spawn.z),
           poses.spawn.heading,
         );
+        driftEffects.reset();
         camera.snapToHeading(poses.spawn.heading);
       }
       return;
@@ -176,6 +182,7 @@ export function bootGame(): void {
     syncVehicleGroundSampler();
     if (spawn) {
       activeVehicle.setPose(BANGSAEN_SHOWCASE_POS, BANGSAEN_SHOWCASE_HEADING);
+      driftEffects.reset();
       camera.snapToHeading(BANGSAEN_SHOWCASE_HEADING);
     }
   };
@@ -206,6 +213,7 @@ export function bootGame(): void {
 
     activeVehicle = nextVehicle;
     scene.add(activeVehicle.root);
+    driftEffects.breakMarks();
   };
 
   const setLightingPreset = (presetId: LightingPresetId): void => {
@@ -256,6 +264,7 @@ export function bootGame(): void {
     minimap.setVisible(false);
     camera.setLobbyScene(targetScene);
     camera.setTitleShowcase(true);
+    driftEffects.reset();
     placeVehicleAtShowcase();
   };
 
@@ -511,6 +520,22 @@ export function bootGame(): void {
       }
 
       const phys = activeVehicle.getPhysicsState();
+      const simPaused =
+        screenMode !== 'playing' ||
+        hud.isSettingsOpen() ||
+        hud.isChangelogOpen() ||
+        isAdmin ||
+        minimap.isExpanded();
+      activeVehicle.setAudioPaused(simPaused);
+      driftEffects.update(
+        phys,
+        activeVehicle.config,
+        worldManager.getGroundSampler(),
+        dt,
+        cycleState.nightGlowFactor,
+        simPaused,
+      );
+
       hudTelemetry.screenMode = screenMode;
       hudTelemetry.lobbyScene = camera.getLobbyScene();
       hudTelemetry.selectedMapId = selectedMapId;
@@ -621,6 +646,7 @@ export function bootGame(): void {
       const y = sampler ? sampler(x, z).height : 0;
       const dest = new THREE.Vector3(x, y, z);
       activeVehicle.setPose(dest, headingRad);
+      driftEffects.breakMarks();
       camera.snapToHeading(headingRad);
       if (camera.isAdminMode()) {
         camera.teleportAdminNear(dest, headingRad);
@@ -669,6 +695,7 @@ export function bootGame(): void {
   window.addEventListener('beforeunload', () => {
     phoneHost.dispose();
     engine.dispose();
+    driftEffects.dispose();
     activeVehicle.dispose();
     worldManager.dispose();
     minimap.dispose();
