@@ -700,10 +700,16 @@ export function buildAlpineWorldProps(
   };
 
   // --- 1. Signature Swiss Turquoise Lake & Glacial River (`THREE.Water` Real-Time Planar Reflection) ---
+  // Use 256x256 mirror RT on touch/iPad devices (4x faster water mirror pass, identical on rippled lake!)
+  const isMobileTouch =
+    typeof window !== 'undefined' &&
+    ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+      navigator.maxTouchPoints > 1);
+  const waterTexRes = isMobileTouch ? 256 : 512;
   const waterGeo = new THREE.PlaneGeometry(980, 820);
   const water = new Water(waterGeo, {
-    textureWidth: 512,
-    textureHeight: 512,
+    textureWidth: waterTexRes,
+    textureHeight: waterTexRes,
     waterNormals: mats.waterNormalsTex,
     sunDirection: new THREE.Vector3(0.45, 0.72, 0.42).normalize(),
     sunColor: 0xfff8ea,
@@ -1063,9 +1069,11 @@ export function buildAlpineWorldProps(
     nearRoad: boolean;
   };
   const pines: PineEntry[] = [];
+  const deepPine = new THREE.Color(0x3f6b36);
   const darkSpruce = new THREE.Color(0x528244);
   const midSpruce = new THREE.Color(0x6da352);
-  const sunnySpruce = new THREE.Color(0x88be5c);
+  const oliveSpruce = new THREE.Color(0x7fa846);
+  const sunnySpruce = new THREE.Color(0x94be5a);
 
   const pushPine = (x: number, z: number, scaleMin: number, scaleMax: number): boolean => {
     if (layout.getWaterDepth(x, z) > -2.4) return false;
@@ -1085,11 +1093,17 @@ export function buildAlpineWorldProps(
     if (norm.ny < 0.77) return false;
 
     const scale = lerp(scaleMin, scaleMax, Math.pow(rand(), 0.85));
+    // Rich per-instance hue + brightness variation eliminates cloned plastic forest look!
     const tintMix = rand();
     const col =
-      tintMix < 0.45
-        ? darkSpruce.clone().lerp(midSpruce, tintMix / 0.45)
-        : midSpruce.clone().lerp(sunnySpruce, (tintMix - 0.45) / 0.55);
+      tintMix < 0.25
+        ? deepPine.clone().lerp(darkSpruce, tintMix / 0.25)
+        : tintMix < 0.58
+          ? darkSpruce.clone().lerp(midSpruce, (tintMix - 0.25) / 0.33)
+          : tintMix < 0.82
+            ? midSpruce.clone().lerp(oliveSpruce, (tintMix - 0.58) / 0.24)
+            : oliveSpruce.clone().lerp(sunnySpruce, (tintMix - 0.82) / 0.18);
+    col.multiplyScalar(0.84 + rand() * 0.30);
 
     pines.push({
       x,

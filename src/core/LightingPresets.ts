@@ -77,9 +77,9 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     fogDensity: 0.00042,
     exposure: 0.96,
     bloom: {
-      strength: 0.34,
-      radius: 0.32,
-      threshold: 1.25,
+      strength: 0.20,
+      radius: 0.26,
+      threshold: 1.55,
     },
     grade: {
       vignette: 0.14,
@@ -121,9 +121,9 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     fogDensity: 0.00052,
     exposure: 0.95,
     bloom: {
-      strength: 0.42,
-      radius: 0.36,
-      threshold: 1.2,
+      strength: 0.24,
+      radius: 0.30,
+      threshold: 1.48,
     },
     grade: {
       vignette: 0.18,
@@ -165,9 +165,9 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     fogDensity: 0.00058,
     exposure: 0.92,
     bloom: {
-      strength: 0.54,
-      radius: 0.4,
-      threshold: 1.15,
+      strength: 0.28,
+      radius: 0.32,
+      threshold: 1.42,
     },
     grade: {
       vignette: 0.24,
@@ -203,6 +203,14 @@ export interface SunCycleKeyframe {
   readonly exposure: number;
   readonly envIntensity: number;
   readonly bloomStrength: number;
+  readonly bloomThreshold: number;
+  readonly bloomRadius: number;
+  readonly gradeContrast: number;
+  readonly gradeSaturation: number;
+  readonly gradeVibrance: number;
+  readonly gradeVignette: number;
+  readonly shadowTint: readonly [number, number, number];
+  readonly highlightTint: readonly [number, number, number];
   readonly turbidity: number;
   readonly rayleigh: number;
   readonly mieCoefficient: number;
@@ -230,6 +238,18 @@ export interface SunCycleState {
   exposure: number;
   envIntensity: number;
   bloomStrength: number;
+  bloomThreshold: number;
+  bloomRadius: number;
+  gradeContrast: number;
+  gradeSaturation: number;
+  gradeVibrance: number;
+  gradeVignette: number;
+  shadowTintR: number;
+  shadowTintG: number;
+  shadowTintB: number;
+  highlightTintR: number;
+  highlightTintG: number;
+  highlightTintB: number;
   turbidity: number;
   rayleigh: number;
   mieCoefficient: number;
@@ -260,8 +280,16 @@ export const SUN_CYCLE_KEYFRAMES: readonly SunCycleKeyframe[] = [
     fogColor: 0x99cbf2,
     fogDensity: 0.00018,
     exposure: 0.92,
-    envIntensity: 0.88,
-    bloomStrength: 0.14,
+    envIntensity: 0.84,
+    bloomStrength: 0.16,
+    bloomThreshold: 1.78,
+    bloomRadius: 0.24,
+    gradeContrast: 1.08,
+    gradeSaturation: 1.06,
+    gradeVibrance: 0.16,
+    gradeVignette: 0.12,
+    shadowTint: [-0.005, 0.002, 0.015],
+    highlightTint: [0.014, 0.009, -0.004],
     turbidity: 2.0,
     rayleigh: 2.25,
     mieCoefficient: 0.0042,
@@ -283,8 +311,16 @@ export const SUN_CYCLE_KEYFRAMES: readonly SunCycleKeyframe[] = [
     fogColor: 0xc8825d,
     fogDensity: 0.00028,
     exposure: 0.90,
-    envIntensity: 0.58,
-    bloomStrength: 0.32,
+    envIntensity: 0.56,
+    bloomStrength: 0.26,
+    bloomThreshold: 1.44,
+    bloomRadius: 0.30,
+    gradeContrast: 1.10,
+    gradeSaturation: 1.08,
+    gradeVibrance: 0.18,
+    gradeVignette: 0.20,
+    shadowTint: [-0.012, -0.003, 0.026],
+    highlightTint: [0.032, 0.014, -0.016],
     turbidity: 8.8,
     rayleigh: 3.1,
     mieCoefficient: 0.0095,
@@ -305,9 +341,17 @@ export const SUN_CYCLE_KEYFRAMES: readonly SunCycleKeyframe[] = [
     hemiIntensity: 0.28,
     fogColor: 0x263963,
     fogDensity: 0.00031,
-    exposure: 0.86,
+    exposure: 0.88,
     envIntensity: 0.36,
-    bloomStrength: 0.40,
+    bloomStrength: 0.32,
+    bloomThreshold: 1.38,
+    bloomRadius: 0.32,
+    gradeContrast: 1.07,
+    gradeSaturation: 1.05,
+    gradeVibrance: 0.12,
+    gradeVignette: 0.24,
+    shadowTint: [-0.008, 0.002, 0.028],
+    highlightTint: [0.006, 0.008, 0.018],
     turbidity: 4.4,
     rayleigh: 2.7,
     mieCoefficient: 0.0045,
@@ -329,8 +373,16 @@ export const SUN_CYCLE_KEYFRAMES: readonly SunCycleKeyframe[] = [
     fogColor: 0xd6bfa8,
     fogDensity: 0.00025,
     exposure: 0.93,
-    envIntensity: 0.72,
-    bloomStrength: 0.22,
+    envIntensity: 0.70,
+    bloomStrength: 0.20,
+    bloomThreshold: 1.54,
+    bloomRadius: 0.28,
+    gradeContrast: 1.08,
+    gradeSaturation: 1.07,
+    gradeVibrance: 0.15,
+    gradeVignette: 0.16,
+    shadowTint: [-0.004, 0.001, 0.016],
+    highlightTint: [0.022, 0.012, -0.008],
     turbidity: 5.4,
     rayleigh: 2.05,
     mieCoefficient: 0.0068,
@@ -357,8 +409,20 @@ export function createSunCycleState(): SunCycleState {
     fogColor: 0x99cbf2,
     fogDensity: 0.00018,
     exposure: 0.92,
-    envIntensity: 0.88,
-    bloomStrength: 0.14,
+    envIntensity: 0.84,
+    bloomStrength: 0.16,
+    bloomThreshold: 1.78,
+    bloomRadius: 0.24,
+    gradeContrast: 1.08,
+    gradeSaturation: 1.06,
+    gradeVibrance: 0.16,
+    gradeVignette: 0.12,
+    shadowTintR: -0.005,
+    shadowTintG: 0.002,
+    shadowTintB: 0.015,
+    highlightTintR: 0.014,
+    highlightTintG: 0.009,
+    highlightTintB: -0.004,
     turbidity: 2.0,
     rayleigh: 2.25,
     mieCoefficient: 0.0042,
@@ -445,6 +509,18 @@ export function evaluateSunCycle(phase: number, out: SunCycleState): SunCycleSta
   out.exposure = lerpScalar(kfA.exposure, kfB.exposure, t);
   out.envIntensity = lerpScalar(kfA.envIntensity, kfB.envIntensity, t);
   out.bloomStrength = lerpScalar(kfA.bloomStrength, kfB.bloomStrength, t);
+  out.bloomThreshold = lerpScalar(kfA.bloomThreshold, kfB.bloomThreshold, t);
+  out.bloomRadius = lerpScalar(kfA.bloomRadius, kfB.bloomRadius, t);
+  out.gradeContrast = lerpScalar(kfA.gradeContrast, kfB.gradeContrast, t);
+  out.gradeSaturation = lerpScalar(kfA.gradeSaturation, kfB.gradeSaturation, t);
+  out.gradeVibrance = lerpScalar(kfA.gradeVibrance, kfB.gradeVibrance, t);
+  out.gradeVignette = lerpScalar(kfA.gradeVignette, kfB.gradeVignette, t);
+  out.shadowTintR = lerpScalar(kfA.shadowTint[0], kfB.shadowTint[0], t);
+  out.shadowTintG = lerpScalar(kfA.shadowTint[1], kfB.shadowTint[1], t);
+  out.shadowTintB = lerpScalar(kfA.shadowTint[2], kfB.shadowTint[2], t);
+  out.highlightTintR = lerpScalar(kfA.highlightTint[0], kfB.highlightTint[0], t);
+  out.highlightTintG = lerpScalar(kfA.highlightTint[1], kfB.highlightTint[1], t);
+  out.highlightTintB = lerpScalar(kfA.highlightTint[2], kfB.highlightTint[2], t);
   out.turbidity = lerpScalar(kfA.turbidity, kfB.turbidity, t);
   out.rayleigh = lerpScalar(kfA.rayleigh, kfB.rayleigh, t);
   out.mieCoefficient = lerpScalar(kfA.mieCoefficient, kfB.mieCoefficient, t);

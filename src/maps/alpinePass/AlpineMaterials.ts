@@ -32,6 +32,8 @@ export interface AlpineMaterialBundle {
   fenceWoodMat: THREE.MeshStandardMaterial;
   waterNormalsTex: THREE.DataTexture;
   updateTime: (elapsedSec: number) => void;
+  /** Zero-GC sync of active sun vector & color into foliage backlight rim & aerial perspective shaders. */
+  syncSunLighting: (sunDir: THREE.Vector3, sunColorHex: number) => void;
   dispose: () => void;
 }
 
@@ -646,25 +648,31 @@ function createDisplacedGraniteBoulderGeometry(): THREE.BufferGeometry {
  * - 4-Layer Physical Biome Splatting (Sunlit Meadow Grass, >28° Granite Cliff, >260m High-Contrast Snow, Wet Pebble Shore)
  * - Preserves full Three.js 4096x4096 PCFSoftShadowMap, PBR IBL, ACES tonemapping & FogExp2!
  */
-function createOnBeforeCompileTerrainMaterial(textures: {
-  grassDiff: THREE.Texture;
-  grassNor: THREE.Texture;
-  grassRough: THREE.Texture;
-  cliffDiff: THREE.Texture;
-  cliffNor: THREE.Texture;
-  cliffRough: THREE.Texture;
-  snowDiff: THREE.Texture;
-  snowNor: THREE.Texture;
-  snowRough: THREE.Texture;
-  pebbleDiff: THREE.Texture;
-  pebbleNor: THREE.Texture;
-  pebbleRough: THREE.Texture;
-}): THREE.MeshStandardMaterial {
+function createOnBeforeCompileTerrainMaterial(
+  textures: {
+    grassDiff: THREE.Texture;
+    grassNor: THREE.Texture;
+    grassRough: THREE.Texture;
+    cliffDiff: THREE.Texture;
+    cliffNor: THREE.Texture;
+    cliffRough: THREE.Texture;
+    snowDiff: THREE.Texture;
+    snowNor: THREE.Texture;
+    snowRough: THREE.Texture;
+    pebbleDiff: THREE.Texture;
+    pebbleNor: THREE.Texture;
+    pebbleRough: THREE.Texture;
+  },
+  sunUniforms: {
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+  },
+): THREE.MeshStandardMaterial {
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.92,
+    roughness: 0.90,
     metalness: 0.01,
-    envMapIntensity: 0.28,
+    envMapIntensity: 0.36,
   });
 
   mat.onBeforeCompile = (shader) => {
@@ -681,6 +689,8 @@ function createOnBeforeCompileTerrainMaterial(textures: {
     shader.uniforms.uPebbleNor = { value: textures.pebbleNor };
     shader.uniforms.uPebbleRough = { value: textures.pebbleRough };
     shader.uniforms.uWaterLevel = { value: ALPINE_VALLEY_CONFIG.waterLevel };
+    shader.uniforms.uSunDir = sunUniforms.uSunDir;
+    shader.uniforms.uSunColor = sunUniforms.uSunColor;
 
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -718,6 +728,8 @@ function createOnBeforeCompileTerrainMaterial(textures: {
         uniform sampler2D uPebbleNor;
         uniform sampler2D uPebbleRough;
         uniform float uWaterLevel;
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
 
         varying vec3 vAlpineWorldPos;
         varying vec3 vAlpineWorldNormal;
@@ -920,17 +932,117 @@ function createOnBeforeCompileTerrainMaterial(textures: {
         vec3 alpineViewPerturb = ( viewMatrix * vec4( alpineWorldNormalPerturb, 0.0 ) ).xyz;
         normal = normalize( normal + alpineViewPerturb );
         `,
+      )
+      .replace(
+        '#include <fog_fragment>',
+        /* glsl */ `
+        #ifdef USE_FOG
+          vec3 camToFrag = normalize( vAlpineWorldPos - cameraPosition );
+          float sunAlign = max( dot( camToFrag, normalize( uSunDir ) ), 0.0 );
+          float lowSunFog = 1.0 - clamp( uSunDir.y * 2.2, 0.0, 1.0 );
+          // Directional Aerial Perspective: warm golden in-scattering toward sun, crisp cool blue away from sun
+          vec3 aerialWarm = mix( fogColor, uSunColor, 0.34 + lowSunFog * 0.36 );
+          vec3 aerialCool = fogColor * vec3( 0.88, 0.95, 1.08 );
+          vec3 dirFogColor = mix( aerialCool, aerialWarm, pow( sunAlign, 2.2 ) );
+          float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
+          gl_FragColor.rgb = mix( gl_FragColor.rgb, dirFogColor, clamp( fogFactor, 0.0, 1.0 ) );
+        #endif
+        `,
       );
   };
 
-  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v3-openworld';
+  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v4-aerial';
   return mat;
+}
+
+/**
+ * Enhances instanced Norway Spruce foliage with lightweight non-Roblox volume:
+ * 1. Vertical Ambient Occlusion (darker shaded interior/lower boughs -> sunlit upper crown)
+ * 2. Subtle Sun Rim / Backlight translucency when viewing foliage toward low morning/sunset sun
+ */
+function attachFoliageAoAndRimShader(
+  mat: THREE.MeshStandardMaterial,
+  sunUniforms: {
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+  },
+): void {
+  mat.onBeforeCompile = (shader) => {
+    shader.uniforms.uSunDir = sunUniforms.uSunDir;
+    shader.uniforms.uSunColor = sunUniforms.uSunColor;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        varying float vFoliageHeight;
+        varying vec3 vFoliageWorldPos;
+        `,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        /* glsl */ `
+        #include <begin_vertex>
+        vFoliageHeight = clamp( ( position.y - 1.2 ) / 10.6, 0.0, 1.0 );
+        `,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        /* glsl */ `
+        #include <worldpos_vertex>
+        #ifdef USE_INSTANCING
+          vFoliageWorldPos = ( modelMatrix * instanceMatrix * vec4( transformed, 1.0 ) ).xyz;
+        #else
+          vFoliageWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+        #endif
+        `,
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        /* glsl */ `
+        #include <common>
+        uniform vec3 uSunDir;
+        uniform vec3 uSunColor;
+        varying float vFoliageHeight;
+        varying vec3 vFoliageWorldPos;
+        `,
+      )
+      .replace(
+        '#include <color_fragment>',
+        /* glsl */ `
+        #include <color_fragment>
+        // Vertical Ambient Occlusion: shaded lower boughs (0.56) -> bright sunlit crown tip (1.12)
+        float vertAo = mix( 0.56, 1.12, smoothstep( 0.0, 0.88, vFoliageHeight ) );
+        diffuseColor.rgb *= vertAo;
+        `,
+      )
+      .replace(
+        '#include <dithering_fragment>',
+        /* glsl */ `
+        // Subtle warm backlit foliage translucency when looking toward low sun
+        vec3 toCam = normalize( cameraPosition - vFoliageWorldPos );
+        float backLight = pow( max( dot( -toCam, normalize( uSunDir ) ), 0.0 ), 3.2 );
+        float lowSunBoost = 0.55 + ( 1.0 - clamp( uSunDir.y * 2.1, 0.0, 1.0 ) ) * 0.95;
+        vec3 rimGlow = uSunColor * vec3( 0.72, 0.88, 0.36 ) * backLight * vFoliageHeight * 0.24 * lowSunBoost;
+        gl_FragColor.rgb += rimGlow;
+        #include <dithering_fragment>
+        `,
+      );
+  };
+  mat.customProgramCacheKey = () => 'alpine-spruce-ao-rim-v1';
 }
 
 export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMaterialBundle {
   const loader = new THREE.TextureLoader();
   const disposables: Array<{ dispose: () => void }> = [];
   const timeUniform = { value: 0 };
+  const sunUniforms = {
+    uSunDir: { value: new THREE.Vector3(0.6, 0.64, 0.47).normalize() },
+    uSunColor: { value: new THREE.Color(0xfff5e4) },
+  };
 
   const load2KTiling = (url: string, isSrgb: boolean): THREE.Texture => {
     const tex = loader.load(
@@ -972,20 +1084,23 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   asphaltNor.repeat.set(2, 1);
   asphaltRough.repeat.set(2, 1);
 
-  const terrainMat = createOnBeforeCompileTerrainMaterial({
-    grassDiff,
-    grassNor,
-    grassRough,
-    cliffDiff,
-    cliffNor,
-    cliffRough,
-    snowDiff,
-    snowNor,
-    snowRough,
-    pebbleDiff,
-    pebbleNor,
-    pebbleRough,
-  });
+  const terrainMat = createOnBeforeCompileTerrainMaterial(
+    {
+      grassDiff,
+      grassNor,
+      grassRough,
+      cliffDiff,
+      cliffNor,
+      cliffRough,
+      snowDiff,
+      snowNor,
+      snowRough,
+      pebbleDiff,
+      pebbleNor,
+      pebbleRough,
+    },
+    sunUniforms,
+  );
 
   // 2K Asphalt Road Material + Unmarked Flared Junction Apron Material (polygonOffset eliminates Z-fighting!)
   const createUnmarkedAsphaltCanvas = (
@@ -1015,24 +1130,25 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   let roadDiffuseTex = createRoadMarkingsCanvas(null, maxAnisotropy);
   let apronDiffuseTex = createUnmarkedAsphaltCanvas(null, maxAnisotropy);
 
+  // Tactile 2K Asphalt with realistic grazing Road Specular Sheen at low sun angles!
   const roadMat = new THREE.MeshStandardMaterial({
     map: roadDiffuseTex,
     normalMap: asphaltNor,
-    normalScale: new THREE.Vector2(0.95, 0.95),
+    normalScale: new THREE.Vector2(1.38, 1.38),
     roughnessMap: asphaltRough,
-    roughness: 0.9,
-    metalness: 0.04,
-    envMapIntensity: 0.65,
+    roughness: 0.66,
+    metalness: 0.09,
+    envMapIntensity: 0.86,
   });
 
   const junctionApronMat = new THREE.MeshStandardMaterial({
     map: apronDiffuseTex,
     normalMap: asphaltNor,
-    normalScale: new THREE.Vector2(0.95, 0.95),
+    normalScale: new THREE.Vector2(1.34, 1.34),
     roughnessMap: asphaltRough,
-    roughness: 0.91,
-    metalness: 0.04,
-    envMapIntensity: 0.62,
+    roughness: 0.68,
+    metalness: 0.09,
+    envMapIntensity: 0.82,
     polygonOffset: true,
     polygonOffsetFactor: 1,
     polygonOffsetUnits: 2,
@@ -1167,14 +1283,15 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
   const pineFoliageMat = new THREE.MeshStandardMaterial({
     map: spruceAlphaTex,
     color: 0xe6f2dc,
-    emissive: 0x0d1c0a,
-    emissiveIntensity: 0.24,
+    emissive: 0x071206,
+    emissiveIntensity: 0.14,
     alphaTest: 0.42,
     side: THREE.DoubleSide,
-    roughness: 0.82,
+    roughness: 0.80,
     metalness: 0.02,
-    envMapIntensity: 0.75,
+    envMapIntensity: 0.52,
   });
+  attachFoliageAoAndRimShader(pineFoliageMat, sunUniforms);
 
   // 3D Roadside Grass & Alpine Daisies/Buttercups (17,500+ tufts with GPU wind sway & 74m cull!)
   const grassBladeTex = createGrassBladeAlphaTexture();
@@ -1311,6 +1428,10 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     waterNormalsTex,
     updateTime: (elapsedSec: number) => {
       timeUniform.value = elapsedSec;
+    },
+    syncSunLighting: (sunDir: THREE.Vector3, sunColorHex: number) => {
+      sunUniforms.uSunDir.value.copy(sunDir).normalize();
+      sunUniforms.uSunColor.value.setHex(sunColorHex);
     },
     dispose: () => {
       roadDiffuseTex.dispose();

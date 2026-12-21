@@ -16,6 +16,12 @@ import {
   type LightingPreset,
   type LightingPresetId,
 } from './LightingPresets';
+import {
+  CinematicGradeShader,
+  clampShadowSunDirection,
+  createSunCoronaRig,
+  type SunCoronaRig,
+} from './VibeLightingPipeline';
 
 export type { LightingPreset, LightingPresetId } from './LightingPresets';
 export { LIGHTING_PRESETS } from './LightingPresets';
@@ -91,68 +97,7 @@ interface CachedSky {
 }
 
 /**
- * Post-tonemap Cinematic Color Grading + Lens Vignette + Anti-Banding Dither pass.
- * All tint, contrast, saturation, and vignette values are driven live by the active LightingPreset.
- */
-const CinematicGradeShader = {
-  uniforms: {
-    tDiffuse: { value: null as THREE.Texture | null },
-    uVignetteStrength: { value: 0.16 },
-    uContrast: { value: 1.04 },
-    uSaturation: { value: 1.04 },
-    uShadowTint: { value: new THREE.Vector3(0, 0, 0.006) },
-    uHighlightTint: { value: new THREE.Vector3(0.004, 0.004, 0) },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uVignetteStrength;
-    uniform float uContrast;
-    uniform float uSaturation;
-    uniform vec3 uShadowTint;
-    uniform vec3 uHighlightTint;
-    varying vec2 vUv;
-
-    float ditherHash(vec2 p) {
-      return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    }
-
-    void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec3 col = texel.rgb;
-
-      col = (col - 0.5) * uContrast + 0.5;
-
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      float shadowMask = clamp(1.0 - smoothstep(0.05, 0.52, luma), 0.0, 1.0);
-      float highlightMask = clamp(smoothstep(0.38, 0.92, luma), 0.0, 1.0);
-
-      col += shadowMask * uShadowTint;
-      col += highlightMask * uHighlightTint;
-
-      float postLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-      col = mix(vec3(postLuma), col, uSaturation);
-
-      vec2 centered = (vUv - 0.5) * vec2(1.15, 1.0);
-      float distSq = dot(centered, centered);
-      float vignette = 1.0 - smoothstep(0.18, 0.85, distSq) * uVignetteStrength;
-      col *= vignette;
-
-      col += ditherHash(gl_FragCoord.xy) * (1.0 / 255.0);
-
-      gl_FragColor = vec4(clamp(col, 0.0, 1.0), texel.a);
-    }
-  `,
-};
-
-/**
- * Data-driven Three.js Rendering Pipeline supporting live Lighting Presets
+ * Data-driven Three.js Rendering Pipeline supporting live Vibe Lighting & Sun Cycle:
  * (`DAY` / `MORNING` / `SUNSET`) with dynamic PMREM sky reflections, ACESFilmicToneMapping,
  * 2048x2048 vehicle-tracking PCFSoftShadowMap, selective UnrealBloomPass, and CinematicGradeShader.
  */
@@ -176,6 +121,7 @@ export class Scene {
   private readonly fallbackSky: Sky;
   private readonly skyBakeScene: THREE.Scene;
   private readonly skyBakeMesh: Sky;
+  private readonly sunCorona: SunCoronaRig;
   private fallbackEnvTarget: THREE.WebGLRenderTarget | null = null;
   private readonly skyCache = new Map<LightingPresetId, CachedSky>();
   private readonly skyInFlight = new Set<LightingPresetId>();
@@ -198,7 +144,10 @@ export class Scene {
   private timeCyclePhase = 0.0;
   private readonly sunCycleState = createSunCycleState();
   private readonly cycleSunDir = new THREE.Vector3(0.6, 0.64, 0.47).normalize();
+  private readonly shadowSunDir = new THREE.Vector3(0.6, 0.64, 0.47).normalize();
   private readonly lastBakedSunDir = new THREE.Vector3(0, 1, 0);
+  private currentElevationDeg = 40;
+  private currentTwilightFactor = 0.0;
   private envBakeCooldown = 0.0;
   private hasBakedProceduralEnv = false;
   private currentNightGlow = 0.0;
@@ -288,21 +237,23 @@ export class Scene {
         vec3 twilightSky = mix( vec3( 0.12, 0.10, 0.22 ), vec3( 0.012, 0.025, 0.09 ), pow( skyElev, 0.52 ) );
         vec3 baseSky = mix( dayBlended, twilightSky, uTwilightFactor );
 
-        // Seamlessly blend far horizon band with active FogExp2 color (aerial perspective!)
-        float horizonBand = 1.0 - smoothstep( 0.0, 0.16, skyElev );
-        baseSky = mix( baseSky, uHorizonColor, horizonBand * mix( 0.55, 0.35, uTwilightFactor ) );
-
-        // Single-source Sun Disc + elevation-reactive Mie Halo (never blows the frame white)
-        float mu = max( dot( viewDir, normalize( uSunDir ) ), 0.0 );
+        // Seamlessly blend far horizon band with directional aerial perspective (warm sun-side, cool opposite!)
+        float horizonBand = 1.0 - smoothstep( 0.0, 0.22, skyElev );
+        float muRaw = max( dot( viewDir, normalize( uSunDir ) ), 0.0 );
         float lowSun = 1.0 - clamp( uSunDir.y * 2.2, 0.0, 1.0 );
-        float sunDisc = smoothstep( 0.99935, 0.99972, mu );
-        float innerHalo = pow( mu, mix( 160.0, 48.0, lowSun ) ) * mix( 0.34, 0.58, lowSun );
-        float outerHalo = pow( mu, mix( 18.0, 8.0, lowSun ) ) * mix( 0.08, 0.24, lowSun );
+        vec3 warmHorizon = mix( uHorizonColor, uSunColor, lowSun * 0.48 );
+        vec3 coolHorizon = uHorizonColor * vec3( 0.88, 0.94, 1.06 );
+        vec3 dirHorizon = mix( coolHorizon, warmHorizon, pow( muRaw, 1.8 ) );
+        baseSky = mix( baseSky, dirHorizon, horizonBand * mix( 0.62, 0.40, uTwilightFactor ) );
+
+        // Soft background atmospheric Mie scatter around sun (crisp HDR sun disc rendered by RealSunCoronaBillboard!)
+        float innerHalo = pow( muRaw, mix( 120.0, 32.0, lowSun ) ) * mix( 0.24, 0.48, lowSun );
+        float outerHalo = pow( muRaw, mix( 14.0, 6.0, lowSun ) ) * mix( 0.07, 0.22, lowSun );
         float visMask = smoothstep( -0.02, 0.04, viewDir.y );
         float sunVis = ( 1.0 - uTwilightFactor * 0.82 ) * visMask;
 
-        vec3 sunRadiance = uSunColor * ( sunDisc * 1.15 + innerHalo + outerHalo ) * sunVis;
-        gl_FragColor = vec4( min( baseSky + sunRadiance, vec3( 1.48 ) ), 1.0 );
+        vec3 sunScatter = uSunColor * ( innerHalo + outerHalo ) * sunVis;
+        gl_FragColor = vec4( min( baseSky + sunScatter, vec3( 1.24 ) ), 1.0 );
         `,
       );
     this.fallbackSky.material.needsUpdate = true;
@@ -319,6 +270,9 @@ export class Scene {
     this.skyBakeMesh.material.fragmentShader = this.fallbackSky.material.fragmentShader;
     this.skyBakeMesh.material.needsUpdate = true;
     this.skyBakeScene.add(this.skyBakeMesh);
+
+    this.sunCorona = createSunCoronaRig();
+    this.scene.add(this.sunCorona.mesh);
 
     this.hemiLight = new THREE.HemisphereLight(
       this.activePreset.hemiSkyColor,
@@ -407,11 +361,7 @@ export class Scene {
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = profile.bloomEnabled;
-      // Half-res bloom keeps identical soft glow while slashing fill-rate by ~75%
-      this.bloomPass.setSize(
-        Math.max(1, Math.floor(this.viewportWidth * 0.5)),
-        Math.max(1, Math.floor(this.viewportHeight * 0.5)),
-      );
+      this.syncBloomPassResolution();
     }
   }
 
@@ -436,11 +386,20 @@ export class Scene {
     this.currentNightGlow = presetId === 'sunset' ? 0.78 : presetId === 'morning' ? 0.24 : 0.0;
     this.activeSunOffset.set(...preset.sunOffset).normalize().multiplyScalar(SUN_LIGHT_DISTANCE);
     this.cycleSunDir.copy(this.activeSunOffset).normalize();
+    this.currentElevationDeg = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(this.cycleSunDir.y, -1, 1)));
+    this.currentTwilightFactor = presetId === 'sunset' ? 0.16 : 0.0;
     this.lastTexelX = Number.NaN;
 
     this.sunLight.color.setHex(preset.sunColor);
     this.sunLight.intensity = preset.sunIntensity;
     this.applyShadowCameraTarget(this.lastFocusPos);
+    this.sunCorona.update(
+      this.cycleSunDir,
+      preset.sunColor,
+      this.currentElevationDeg,
+      this.currentTwilightFactor,
+      this.lastFocusPos,
+    );
 
     this.hemiLight.color.setHex(preset.hemiSkyColor);
     this.hemiLight.groundColor.setHex(preset.hemiGroundColor);
@@ -548,12 +507,22 @@ export class Scene {
   public updateShadowFocus(worldPosition: THREE.Vector3): void {
     this.lastFocusPos.copy(worldPosition);
     this.fallbackSky.position.set(worldPosition.x, 0, worldPosition.z);
+    if (this.sunCorona.mesh.visible) {
+      this.sunCorona.mesh.position.set(
+        worldPosition.x + this.cycleSunDir.x * 4200,
+        worldPosition.y + this.cycleSunDir.y * 4200,
+        worldPosition.z + this.cycleSunDir.z * 4200,
+      );
+    }
     this.applyShadowCameraTarget(worldPosition);
   }
 
   private applyShadowCameraTarget(worldPosition: THREE.Vector3): void {
-    // Build orthonormal basis aligned with the directional light ray
-    this.lightBasisFwd.copy(this.cycleSunDir);
+    // Clamp shadow camera elevation >= 16° at low sunset/twilight angles to eliminate stretched shadow fill-rate spikes on iPad!
+    clampShadowSunDirection(this.cycleSunDir, this.shadowSunDir);
+
+    // Build orthonormal basis aligned with the shadow-casting directional light ray
+    this.lightBasisFwd.copy(this.shadowSunDir);
     if (Math.abs(this.lightBasisFwd.y) > 0.99) {
       this.lightBasisRight.set(1, 0, 0);
     } else {
@@ -595,12 +564,13 @@ export class Scene {
     this.sunTarget.position.copy(this.snappedFocus);
     this.sunLight.position
       .copy(this.snappedFocus)
-      .addScaledVector(this.cycleSunDir, SUN_LIGHT_DISTANCE);
+      .addScaledVector(this.shadowSunDir, SUN_LIGHT_DISTANCE);
   }
 
   /**
    * Single-source Sun Cycle applicator: drives DirectionalLight, HemisphereLight, FogExp2,
-   * ACES exposure, Procedural Atmospheric Sky dome, and angle-triggered PMREM reflections together.
+   * ACES exposure, Procedural Atmospheric Sky dome, Sun Corona, Selective Bloom, Color Grading,
+   * and angle-triggered PMREM reflections together with Zero GC allocations.
    */
   private applySunStateToScene(
     s: ReturnType<typeof evaluateSunCycle>,
@@ -609,10 +579,20 @@ export class Scene {
     this.cycleSunDir.set(s.sunDirX, s.sunDirY, s.sunDirZ).normalize();
     this.activeSunOffset.copy(this.cycleSunDir).multiplyScalar(SUN_LIGHT_DISTANCE);
     this.currentNightGlow = s.nightGlow;
+    this.currentElevationDeg = s.elevationDeg;
+    this.currentTwilightFactor = s.twilightFactor;
 
     this.sunLight.color.setHex(s.sunColor);
     this.sunLight.intensity = s.sunIntensity;
     this.applyShadowCameraTarget(this.lastFocusPos);
+
+    this.sunCorona.update(
+      this.cycleSunDir,
+      s.sunColor,
+      s.elevationDeg,
+      s.twilightFactor,
+      this.lastFocusPos,
+    );
 
     this.hemiLight.color.setHex(s.hemiSkyColor);
     this.hemiLight.groundColor.setHex(s.hemiGroundColor);
@@ -622,15 +602,28 @@ export class Scene {
     this.fog.density = s.fogDensity;
     this.renderer.toneMappingExposure = s.exposure;
 
+    // Selective HDR Bloom: keeps threshold >= 1.38 so white car paint NEVER turns into a roof fireball!
     if (this.bloomPass) {
-      const nextBloom = s.bloomStrength;
-      if (forceEnvBake || Math.abs(this.bloomPass.strength - nextBloom) > 0.004) {
-        this.bloomPass.strength = nextBloom;
+      if (forceEnvBake || Math.abs(this.bloomPass.strength - s.bloomStrength) > 0.004) {
+        this.bloomPass.strength = s.bloomStrength;
       }
-      if (forceEnvBake) {
-        this.bloomPass.radius = 0.26 + s.twilightFactor * 0.1;
-        this.bloomPass.threshold = THREE.MathUtils.lerp(1.85, 1.25, Math.min(1, s.nightGlow));
+      if (forceEnvBake || Math.abs(this.bloomPass.threshold - s.bloomThreshold) > 0.01) {
+        this.bloomPass.threshold = s.bloomThreshold;
       }
+      if (forceEnvBake || Math.abs(this.bloomPass.radius - s.bloomRadius) > 0.006) {
+        this.bloomPass.radius = s.bloomRadius;
+      }
+    }
+
+    // Live Cinematic Color Grading (Filmic contrast + vibrance + cool-shadow / warm-highlight split tone)
+    if (this.gradePass) {
+      const gu = this.gradePass.uniforms;
+      gu.uContrast.value = s.gradeContrast;
+      gu.uSaturation.value = s.gradeSaturation;
+      gu.uVibrance.value = s.gradeVibrance;
+      gu.uVignetteStrength.value = s.gradeVignette;
+      (gu.uShadowTint.value as THREE.Vector3).set(s.shadowTintR, s.shadowTintG, s.shadowTintB);
+      (gu.uHighlightTint.value as THREE.Vector3).set(s.highlightTintR, s.highlightTintG, s.highlightTintB);
     }
 
     // Feed the exact same `cycleSunDir`, `sunColor`, and horizon fog color into the Sky Dome
@@ -688,11 +681,21 @@ export class Scene {
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.setSize(
-        Math.max(1, Math.floor(width * 0.5)),
-        Math.max(1, Math.floor(height * 0.5)),
-      );
+      this.syncBloomPassResolution();
     }
+  }
+
+  /**
+   * Always enforces reduced bloom resolution AFTER composer.setSize() (0.38x on iPad/touch, 0.5x on PC),
+   * slashing mobile GPU fill-rate by ~85% while keeping Sun & Headlight glow silky smooth.
+   */
+  private syncBloomPassResolution(): void {
+    if (!this.bloomPass) return;
+    const scale = isTouchDevice() ? 0.38 : 0.5;
+    this.bloomPass.setSize(
+      Math.max(1, Math.floor(this.viewportWidth * scale)),
+      Math.max(1, Math.floor(this.viewportHeight * scale)),
+    );
   }
 
   public render(camera: THREE.Camera): void {
@@ -724,6 +727,7 @@ export class Scene {
     if (this.skyBakeMesh.material instanceof THREE.Material) {
       this.skyBakeMesh.material.dispose();
     }
+    this.sunCorona.dispose();
     this.pmremGenerator.dispose();
 
     if (this.bloomPass) {
@@ -775,35 +779,48 @@ export class Scene {
     this.renderPass = new RenderPass(this.scene, camera);
 
     const { bloom } = this.activePreset;
-    // Half-resolution bloom mip chain dramatically improves GPU fill-rate on iPad/mobile & PC
+    const bloomScale = isTouchDevice() ? 0.38 : 0.5;
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(
-        Math.max(1, Math.floor(this.viewportWidth * 0.5)),
-        Math.max(1, Math.floor(this.viewportHeight * 0.5)),
+        Math.max(1, Math.floor(this.viewportWidth * bloomScale)),
+        Math.max(1, Math.floor(this.viewportHeight * bloomScale)),
       ),
-      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.14 : bloom.strength,
-      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.24 : bloom.radius,
-      this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 1.65 : bloom.threshold,
+      this.atmosphereMode === 'alpine' ? this.sunCycleState.bloomStrength : bloom.strength,
+      this.atmosphereMode === 'alpine' ? this.sunCycleState.bloomRadius : bloom.radius,
+      this.atmosphereMode === 'alpine' ? this.sunCycleState.bloomThreshold : bloom.threshold,
     );
     this.bloomPass.enabled = GRAPHICS_PROFILES[this.graphicsQuality].bloomEnabled;
 
     this.outputPass = new OutputPass();
     this.gradePass = new ShaderPass(CinematicGradeShader);
-    this.syncGradePassUniforms(this.activePreset);
+    if (this.atmosphereMode === 'alpine') {
+      const s = this.sunCycleState;
+      const gu = this.gradePass.uniforms;
+      gu.uContrast.value = s.gradeContrast;
+      gu.uSaturation.value = s.gradeSaturation;
+      gu.uVibrance.value = s.gradeVibrance;
+      gu.uVignetteStrength.value = s.gradeVignette;
+      (gu.uShadowTint.value as THREE.Vector3).set(s.shadowTintR, s.shadowTintG, s.shadowTintB);
+      (gu.uHighlightTint.value as THREE.Vector3).set(s.highlightTintR, s.highlightTintG, s.highlightTintB);
+    } else {
+      this.syncGradePassUniforms(this.activePreset);
+    }
 
     this.composer.addPass(this.renderPass);
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
     this.composer.addPass(this.gradePass);
+    this.syncBloomPassResolution();
   }
 
   private syncGradePassUniforms(preset: LightingPreset): void {
     if (!this.gradePass) return;
     const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
     const u = this.gradePass.uniforms;
-    u.uVignetteStrength.value = isAlpineDay ? 0.11 : preset.grade.vignette;
-    u.uContrast.value = isAlpineDay ? 1.07 : preset.grade.contrast;
-    u.uSaturation.value = isAlpineDay ? 1.08 : preset.grade.saturation;
+    u.uVignetteStrength.value = isAlpineDay ? 0.12 : preset.grade.vignette;
+    u.uContrast.value = isAlpineDay ? 1.08 : preset.grade.contrast;
+    u.uSaturation.value = isAlpineDay ? 1.06 : preset.grade.saturation;
+    u.uVibrance.value = isAlpineDay ? 0.16 : 0.14;
     (u.uShadowTint.value as THREE.Vector3).set(...preset.grade.shadowTint);
     (u.uHighlightTint.value as THREE.Vector3).set(...preset.grade.highlightTint);
   }

@@ -40,6 +40,8 @@ export class Vehicle {
   public readonly root: THREE.Group;
 
   private readonly bodyGroup: THREE.Group;
+  private readonly contactShadowMesh: THREE.Mesh;
+  private readonly contactShadowTex: THREE.CanvasTexture;
   private readonly physics: VehiclePhysics;
   private readonly audio: EngineAudio;
 
@@ -78,8 +80,32 @@ export class Vehicle {
     this.bodyGroup = new THREE.Group();
     this.root.add(this.bodyGroup);
 
-    // Lightweight zero-shadow forward headlight cone (auto-activates inside tunnels & during sunset/twilight!)
-    this.headlightSpot = new THREE.SpotLight(0xfff4de, 0, 82, 0.56, 0.65, 1.35);
+    // Grounded Contact AO Shadow Plane (stays flat on terrain slopes even when motorcycle leans 36°!)
+    const isMotorcycle = Boolean(config.physics.maxLeanAngleDeg && config.physics.maxLeanAngleDeg > 0);
+    this.contactShadowTex = createContactAoTexture(isMotorcycle);
+    const aoWidth = isMotorcycle
+      ? Math.max(0.95, config.model.dimensions.width * 1.18)
+      : config.model.dimensions.width * 1.18;
+    const aoLength = config.model.dimensions.length * 1.10;
+    const aoGeo = new THREE.PlaneGeometry(aoWidth, aoLength);
+    aoGeo.rotateX(-Math.PI / 2);
+    const aoMat = new THREE.MeshBasicMaterial({
+      map: this.contactShadowTex,
+      transparent: true,
+      opacity: isMotorcycle ? 0.64 : 0.78,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.contactShadowMesh = new THREE.Mesh(aoGeo, aoMat);
+    this.contactShadowMesh.name = 'VehicleContactAO';
+    this.contactShadowMesh.position.y = 0.028;
+    this.contactShadowMesh.renderOrder = 2;
+    this.root.add(this.contactShadowMesh);
+
+    // Lightweight zero-shadow forward headlight cone (auto-activates inside dark tunnels & deep blue-hour twilight)
+    this.headlightSpot = new THREE.SpotLight(0xfff4de, 0, 58, 0.54, 0.65, 1.4);
     this.headlightSpot.position.set(0, 0.78, -config.model.dimensions.length * 0.44);
     this.headlightSpot.castShadow = false;
     this.headlightSpot.visible = false;
@@ -224,6 +250,9 @@ export class Vehicle {
       );
     }
 
+    // Keep Contact AO flush with road terrain slope (independent of body lean/roll!)
+    this.contactShadowMesh.rotation.set(state.roadPitchAngle, 0, state.roadRollAngle);
+
     // Animate mapped wheels (steering on front pivot, rolling spin on all 4)
     for (const wheel of this.mappedWheels) {
       if (wheel.steerPivot) {
@@ -248,21 +277,23 @@ export class Vehicle {
       }
     }
 
-    // Smoothly auto-illuminate headlights inside the 185m mountain tunnel & during sunset/twilight!
-    const desiredBeam = Math.max(this.environmentNightFactor, state.inTunnel ? 0.96 : 0.0);
+    // Smoothly auto-illuminate emissive headlights at dusk/tunnel;
+    // Keep dynamic SpotLight strictly for dark tunnels & deep twilight (> 0.86) so Sunset avoids extra global shader cost on iPad!
+    const emissiveBeam = Math.max(this.environmentNightFactor, state.inTunnel ? 0.96 : 0.0);
+    const spotDesired = state.inTunnel ? 0.98 : this.environmentNightFactor > 0.86 ? (this.environmentNightFactor - 0.86) / 0.14 : 0.0;
     this.smoothedHeadlightBeam = THREE.MathUtils.lerp(
       this.smoothedHeadlightBeam,
-      desiredBeam,
+      spotDesired,
       1 - Math.exp(-7.5 * dt),
     );
     const beamActive = this.smoothedHeadlightBeam > 0.03;
     this.headlightSpot.visible = beamActive;
     if (beamActive) {
-      this.headlightSpot.intensity = this.smoothedHeadlightBeam * 44;
+      this.headlightSpot.intensity = this.smoothedHeadlightBeam * 38;
     }
     if (this.headlightMaterials.length > 0) {
       const headEmissive =
-        HEADLIGHT_EMISSIVE_INTENSITY + this.smoothedHeadlightBeam * 3.0;
+        HEADLIGHT_EMISSIVE_INTENSITY + emissiveBeam * 2.8;
       for (const mat of this.headlightMaterials) {
         mat.emissiveIntensity = headEmissive;
       }
@@ -282,6 +313,11 @@ export class Vehicle {
 
   public dispose(): void {
     this.disposed = true;
+    this.contactShadowMesh.geometry.dispose();
+    if (this.contactShadowMesh.material instanceof THREE.Material) {
+      this.contactShadowMesh.material.dispose();
+    }
+    this.contactShadowTex.dispose();
     this.headlightSpot.dispose();
     this.audio.dispose();
     this.clearCurrentVisual();
@@ -332,19 +368,82 @@ export class Vehicle {
       modelRoot.rotation.y = rotationY;
       modelRoot.position.y = offsetY;
 
+      const upgradedCache = new Map<THREE.Material, THREE.Material>();
+      const replacedStandardMats = new Set<THREE.Material>();
+
       modelRoot.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          for (const mat of mats) {
-            if (mat instanceof THREE.MeshStandardMaterial) {
-              // Crisp HD sky reflections on glossy paint, chrome & glass; keep rubber/matte plastics grounded
-              mat.envMapIntensity = mat.roughness < 0.55 ? 1.48 : 0.78;
-            }
+        if (!(child instanceof THREE.Mesh)) return;
+        child.castShadow = true;
+        child.receiveShadow = true;
+
+        const meshNameLower = child.name.toLowerCase();
+        const upgradeMat = (mat: THREE.Material): THREE.Material => {
+          const cached = upgradedCache.get(mat);
+          if (cached) return cached;
+          if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
+
+          const nameLower = `${mat.name.toLowerCase()} ${meshNameLower}`;
+          const isGlass =
+            (mat.transparent && mat.opacity < 0.92) ||
+            /glass|window|windshield|windscreen|visor|cockpit_glass/.test(nameLower);
+          const isWheelOrRubber = /tire|tyre|rubber|wheel|brake|caliper|disc|rim|exhaust|carbon|grille|plastic|interior/.test(
+            nameLower,
+          );
+          const isLight = /light|lamp|led|drl|turn|signal|head|tail/.test(nameLower);
+
+          if (isLight) {
+            mat.envMapIntensity = 0.85;
+            upgradedCache.set(mat, mat);
+            return mat;
           }
+
+          if (isGlass) {
+            const physGlass = cloneToPhysicalMaterial(mat, {
+              clearcoat: 1.0,
+              clearcoatRoughness: 0.04,
+              roughness: 0.06,
+              metalness: 0.1,
+              envMapIntensity: 1.08,
+            });
+            // Subtle dark automotive tint keeps glass crisp & grounded instead of washing out white
+            physGlass.color.multiplyScalar(0.32);
+            physGlass.transparent = true;
+            physGlass.opacity = Math.max(mat.opacity, 0.72);
+            upgradedCache.set(mat, physGlass);
+            replacedStandardMats.add(mat);
+            return physGlass;
+          }
+
+          if (!isWheelOrRubber && mat.roughness < 0.55) {
+            // Automotive Clearcoat Paint: glossy sky/mountain reflections without HDR roof fireball blowouts!
+            const physPaint = cloneToPhysicalMaterial(mat, {
+              clearcoat: 0.92,
+              clearcoatRoughness: 0.08,
+              roughness: Math.max(mat.roughness, 0.22),
+              metalness: Math.min(Math.max(mat.metalness, 0.14), 0.72),
+              envMapIntensity: 0.84,
+            });
+            upgradedCache.set(mat, physPaint);
+            replacedStandardMats.add(mat);
+            return physPaint;
+          }
+
+          // Matte rubber, tires, trim & interior plastics stay grounded
+          mat.envMapIntensity = mat.roughness < 0.45 ? 0.72 : 0.42;
+          upgradedCache.set(mat, mat);
+          return mat;
+        };
+
+        if (Array.isArray(child.material)) {
+          child.material = child.material.map(upgradeMat);
+        } else {
+          child.material = upgradeMat(child.material);
         }
       });
+
+      for (const oldMat of replacedStandardMats) {
+        oldMat.dispose();
+      }
 
       this.clearCurrentVisual();
       this.visualRoot = modelRoot;
@@ -646,4 +745,85 @@ export class Vehicle {
     for (const mat of materials) mat.dispose();
     for (const geo of geometries) geo.dispose();
   }
+}
+
+/** Promotes a loaded glTF MeshStandardMaterial to automotive Clearcoat MeshPhysicalMaterial (preserving all maps). */
+function cloneToPhysicalMaterial(
+  src: THREE.MeshStandardMaterial,
+  overrides: {
+    clearcoat: number;
+    clearcoatRoughness: number;
+    roughness: number;
+    metalness: number;
+    envMapIntensity: number;
+  },
+): THREE.MeshPhysicalMaterial {
+  return new THREE.MeshPhysicalMaterial({
+    name: src.name,
+    color: src.color.clone(),
+    map: src.map,
+    normalMap: src.normalMap,
+    normalScale: src.normalScale.clone(),
+    roughnessMap: src.roughnessMap,
+    metalnessMap: src.metalnessMap,
+    aoMap: src.aoMap,
+    aoMapIntensity: src.aoMapIntensity,
+    emissive: src.emissive.clone(),
+    emissiveMap: src.emissiveMap,
+    emissiveIntensity: src.emissiveIntensity,
+    alphaMap: src.alphaMap,
+    transparent: src.transparent,
+    opacity: src.opacity,
+    alphaTest: src.alphaTest,
+    side: src.side,
+    vertexColors: src.vertexColors,
+    flatShading: src.flatShading,
+    roughness: overrides.roughness,
+    metalness: overrides.metalness,
+    clearcoat: overrides.clearcoat,
+    clearcoatRoughness: overrides.clearcoatRoughness,
+    envMapIntensity: overrides.envMapIntensity,
+  });
+}
+
+/** Generates a soft grounded Contact AO shadow texture tailored for 4-wheel cars or 2-wheel motorcycles. */
+function createContactAoTexture(isMotorcycle: boolean): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.clearRect(0, 0, size, size);
+    ctx.save();
+    ctx.translate(size * 0.5, size * 0.5);
+    ctx.scale(isMotorcycle ? 0.56 : 0.92, 1.0);
+
+    // Outer ambient skirt softening cleanly into road/grass
+    const outer = ctx.createRadialGradient(0, 0, size * 0.14, 0, 0, size * 0.48);
+    outer.addColorStop(0, 'rgba(4, 6, 10, 0.90)');
+    outer.addColorStop(0.55, 'rgba(4, 6, 10, 0.56)');
+    outer.addColorStop(0.82, 'rgba(4, 6, 10, 0.18)');
+    outer.addColorStop(1, 'rgba(4, 6, 10, 0)');
+    ctx.fillStyle = outer;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 0.48, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Extra deep chassis/tire contact core
+    const core = ctx.createRadialGradient(0, 0, 4, 0, 0, size * 0.30);
+    core.addColorStop(0, 'rgba(0, 0, 0, 0.65)');
+    core.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    ctx.fillStyle = core;
+    ctx.beginPath();
+    ctx.arc(0, 0, size * 0.30, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }

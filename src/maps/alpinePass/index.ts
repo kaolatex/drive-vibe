@@ -1,5 +1,10 @@
 import * as THREE from 'three';
-import type { LightingPreset } from '../../core/LightingPresets';
+import {
+  createSunCycleState,
+  evaluateSunCycle,
+  getPresetCyclePhase,
+  type LightingPreset,
+} from '../../core/LightingPresets';
 import type { OsmMapData } from '../../world/OsmMapBuilder';
 import { createAlpineMaterialBundle, type AlpineMaterialBundle } from './AlpineMaterials';
 import { buildAlpineValleyLayout, type BuiltValleyLayout } from './AlpineValleyLayout';
@@ -43,8 +48,6 @@ export interface BuiltAlpinePassWorld {
   update: (dt: number, cameraPos?: THREE.Vector3) => void;
   dispose: () => void;
 }
-
-const SWISS_AFTERNOON_SUN_DIR = new THREE.Vector3(106, 82, 74).normalize();
 
 /**
  * Swiss Alpine Pass — Open World 14+ km Scenic Road Network inside a 4,500m x 4,500m 360° Valley:
@@ -116,13 +119,16 @@ export function buildAlpinePassWorld(
   const tun = layout.tunnelSpec;
   const br = layout.bridgeSpec;
 
-  const activeSunDir = new THREE.Vector3().copy(SWISS_AFTERNOON_SUN_DIR);
-  let activeSunColorHex = initialPreset.sunColor;
-  let activeNightGlow = initialPreset.id === 'sunset' ? 0.72 : initialPreset.id === 'morning' ? 0.25 : 0;
-
-  if (initialPreset.id !== 'day') {
-    activeSunDir.set(...initialPreset.sunOffset).normalize();
-  }
+  const sunStateScratch = createSunCycleState();
+  evaluateSunCycle(getPresetCyclePhase(initialPreset.id), sunStateScratch);
+  const activeSunDir = new THREE.Vector3(
+    sunStateScratch.sunDirX,
+    sunStateScratch.sunDirY,
+    sunStateScratch.sunDirZ,
+  ).normalize();
+  let activeSunColorHex = sunStateScratch.sunColor;
+  let activeNightGlow = sunStateScratch.nightGlow;
+  mats.syncSunLighting(activeSunDir, activeSunColorHex);
 
   let elapsedSec = 0;
   const defaultCamPos = new THREE.Vector3();
@@ -435,19 +441,18 @@ export function buildAlpinePassWorld(
     },
     sampleGround,
     applyLightingPreset: (preset: LightingPreset) => {
-      if (preset.id === 'day') {
-        activeSunDir.copy(SWISS_AFTERNOON_SUN_DIR);
-      } else {
-        activeSunDir.set(...preset.sunOffset).normalize();
-      }
-      activeSunColorHex = preset.sunColor;
-      activeNightGlow = preset.id === 'sunset' ? 0.72 : preset.id === 'morning' ? 0.25 : 0.0;
+      evaluateSunCycle(getPresetCyclePhase(preset.id), sunStateScratch);
+      activeSunDir.set(sunStateScratch.sunDirX, sunStateScratch.sunDirY, sunStateScratch.sunDirZ).normalize();
+      activeSunColorHex = sunStateScratch.sunColor;
+      activeNightGlow = sunStateScratch.nightGlow;
+      mats.syncSunLighting(activeSunDir, activeSunColorHex);
       (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms.uSunDir.value.copy(activeSunDir);
     },
     syncDynamicAtmosphere: (sunDir, sunColorHex, nightGlowFactor) => {
       activeSunDir.copy(sunDir).normalize();
       activeSunColorHex = sunColorHex;
       activeNightGlow = nightGlowFactor;
+      mats.syncSunLighting(activeSunDir, activeSunColorHex);
       (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms.uSunDir.value.copy(activeSunDir);
     },
     update: (dt: number, cameraPos?: THREE.Vector3) => {
