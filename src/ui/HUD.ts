@@ -284,6 +284,7 @@ export class HUD {
   private lastSpeedText = '';
   private lastGearText = '';
   private lastRpmText = '';
+  private lastRpmQuantized = -1;
   private lastDrifting = false;
   private lastRedline = false;
   private lastMuted: boolean | null = null;
@@ -1371,7 +1372,11 @@ export class HUD {
     }
 
     const rpmRatio = Math.min(Math.max(data.rpm / Math.max(data.maxRpm, 1), 0), 1);
-    this.rpmFillEl.style.transform = `scaleX(${rpmRatio.toFixed(4)})`;
+    const rpmQuantized = Math.round(rpmRatio * 500);
+    if (rpmQuantized !== this.lastRpmQuantized) {
+      this.lastRpmQuantized = rpmQuantized;
+      this.rpmFillEl.style.transform = `scaleX(${(rpmQuantized / 500).toFixed(3)})`;
+    }
 
     const isRedline = rpmRatio >= 0.88;
     if (isRedline !== this.lastRedline) {

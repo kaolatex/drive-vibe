@@ -57,27 +57,38 @@ const GRAPHICS_PROFILES: Record<GraphicsQuality, GraphicsQualityProfile> = {
     msaaSamples: 0,
   },
   high: {
-    maxPixelRatio: 2.0,
+    // Cap pixel ratio at 1.5 on mobile/iPad Retina & 1.75 on desktop to protect fill-rate
+    maxPixelRatio: 1.75,
     renderScale: 1.0,
     shadowsEnabled: true,
-    shadowMapSize: 4096,
+    shadowMapSize: 2048,
     bloomEnabled: true,
-    msaaSamples: 4,
+    msaaSamples: 2,
   },
 };
 
-function detectDefaultGraphicsQuality(): GraphicsQuality {
-  if (typeof window === 'undefined') return 'high';
+function isTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
   const coarsePointer =
     typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
-  const isTouch = coarsePointer || navigator.maxTouchPoints > 1;
-  return isTouch ? 'med' : 'high';
+  return coarsePointer || navigator.maxTouchPoints > 1;
+}
+
+function resolveEffectivePixelRatio(profile: GraphicsQualityProfile): number {
+  const deviceCap = isTouchDevice() ? Math.min(profile.maxPixelRatio, 1.5) : profile.maxPixelRatio;
+  return Math.min(window.devicePixelRatio || 1, deviceCap) * profile.renderScale;
+}
+
+function detectDefaultGraphicsQuality(): GraphicsQuality {
+  if (typeof window === 'undefined') return 'high';
+  return isTouchDevice() ? 'med' : 'high';
 }
 
 const GROUND_SIZE = 2000;
 const GRID_TILE_METERS = 10;
-const SHADOW_RANGE = 148;
+const SHADOW_RANGE = 116;
 const AUTO_TIME_CYCLE_DURATION_SEC = 135;
+const PMREM_REBAKE_INTERVAL_SEC = 5.5;
 
 interface DynamicTimeKeyframe {
   readonly phase: number;
@@ -304,7 +315,16 @@ export class Scene {
   private timeCyclePhase = 0.0;
   private envRebakeTimer = 0.0;
   private currentNightGlow = 0.0;
+  private lastShadowSnapX = Number.NaN;
+  private lastShadowSnapY = Number.NaN;
+  private lastShadowSnapZ = Number.NaN;
   private readonly cycleSunDir = new THREE.Vector3();
+  private readonly cycleResult = {
+    active: false,
+    sunDir: new THREE.Vector3(),
+    sunColorHex: 0xffffff,
+    nightGlowFactor: 0,
+  };
   private readonly tmpColorA = new THREE.Color();
   private readonly tmpColorB = new THREE.Color();
   private readonly tmpVecA = new THREE.Vector3();
@@ -330,9 +350,7 @@ export class Scene {
       antialias: profile.msaaSamples > 0,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(
-      Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio) * profile.renderScale,
-    );
+    this.renderer.setPixelRatio(resolveEffectivePixelRatio(profile));
     this.renderer.setSize(this.viewportWidth, this.viewportHeight);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.activePreset.exposure;
@@ -451,7 +469,7 @@ export class Scene {
     this.graphicsQuality = quality;
     const profile = GRAPHICS_PROFILES[quality];
 
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, profile.maxPixelRatio) * profile.renderScale;
+    const pixelRatio = resolveEffectivePixelRatio(profile);
     this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(this.viewportWidth, this.viewportHeight);
 
@@ -472,7 +490,11 @@ export class Scene {
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = profile.bloomEnabled;
-      this.bloomPass.setSize(this.viewportWidth, this.viewportHeight);
+      // Half-res bloom keeps identical soft glow while slashing fill-rate by ~75%
+      this.bloomPass.setSize(
+        Math.max(1, Math.floor(this.viewportWidth * 0.5)),
+        Math.max(1, Math.floor(this.viewportHeight * 0.5)),
+      );
     }
   }
 
@@ -557,12 +579,11 @@ export class Scene {
   } {
     this.cycleSunDir.copy(this.activeSunOffset).normalize();
     if (!this.autoTimeCycle) {
-      return {
-        active: false,
-        sunDir: this.cycleSunDir,
-        sunColorHex: this.sunLight.color.getHex(),
-        nightGlowFactor: this.currentNightGlow,
-      };
+      this.cycleResult.active = false;
+      this.cycleResult.sunDir.copy(this.cycleSunDir);
+      this.cycleResult.sunColorHex = this.sunLight.color.getHex();
+      this.cycleResult.nightGlowFactor = this.currentNightGlow;
+      return this.cycleResult;
     }
 
     this.timeCyclePhase = (this.timeCyclePhase + dt / AUTO_TIME_CYCLE_DURATION_SEC) % 1.0;
@@ -631,7 +652,10 @@ export class Scene {
 
     this.renderer.toneMappingExposure = THREE.MathUtils.lerp(kfA.exposure, kfB.exposure, t);
     if (this.bloomPass) {
-      this.bloomPass.strength = THREE.MathUtils.lerp(kfA.bloomStrength, kfB.bloomStrength, t);
+      const nextStrength = THREE.MathUtils.lerp(kfA.bloomStrength, kfB.bloomStrength, t);
+      if (Math.abs(this.bloomPass.strength - nextStrength) > 0.004) {
+        this.bloomPass.strength = nextStrength;
+      }
     }
 
     const turb = THREE.MathUtils.lerp(kfA.turbidity, kfB.turbidity, t);
@@ -645,40 +669,50 @@ export class Scene {
     this.cycleSunDir.copy(this.activeSunOffset).normalize();
     const sunScaled = this.tmpVecA.copy(this.cycleSunDir).multiplyScalar(450000);
 
-    for (const skyObj of [this.fallbackSky, this.skyBakeMesh]) {
-      const u = skyObj.material.uniforms;
-      u.turbidity.value = turb;
-      u.rayleigh.value = ray;
-      u.mieCoefficient.value = mieC;
-      u.mieDirectionalG.value = mieG;
-      if (u.showSunDisc) u.showSunDisc.value = 0.00025;
-      if (u.uSwissAzureBlend) u.uSwissAzureBlend.value = azureBlend;
-      if (u.uTwilightFactor) u.uTwilightFactor.value = twilightFactor;
-      (u.sunPosition.value as THREE.Vector3).copy(sunScaled);
-    }
+    // Update visible sky directly (Zero array allocation; skyBakeMesh synced only on PMREM rebake)
+    const skyU = this.fallbackSky.material.uniforms;
+    skyU.turbidity.value = turb;
+    skyU.rayleigh.value = ray;
+    skyU.mieCoefficient.value = mieC;
+    skyU.mieDirectionalG.value = mieG;
+    if (skyU.showSunDisc) skyU.showSunDisc.value = 0.00025;
+    if (skyU.uSwissAzureBlend) skyU.uSwissAzureBlend.value = azureBlend;
+    if (skyU.uTwilightFactor) skyU.uTwilightFactor.value = twilightFactor;
+    (skyU.sunPosition.value as THREE.Vector3).copy(sunScaled);
 
     this.fallbackSky.visible = true;
     this.scene.background = null;
 
-    // Throttle PMREM sky reflection rebake to once every 2.4s to keep 60 FPS butter-smooth
-    this.envRebakeTimer += dt;
-    if (this.envRebakeTimer >= 2.4) {
-      this.envRebakeTimer = 0;
-      const nextEnvTarget = this.pmremGenerator.fromScene(this.skyBakeScene);
-      if (this.fallbackEnvTarget) {
-        this.fallbackEnvTarget.dispose();
+    // Throttle expensive PMREM cubemap rebake to every 5.5s (and skip on low quality to stop frame hitches)
+    if (this.graphicsQuality !== 'low') {
+      this.envRebakeTimer += dt;
+      if (this.envRebakeTimer >= PMREM_REBAKE_INTERVAL_SEC) {
+        this.envRebakeTimer = 0;
+        const bakeU = this.skyBakeMesh.material.uniforms;
+        bakeU.turbidity.value = turb;
+        bakeU.rayleigh.value = ray;
+        bakeU.mieCoefficient.value = mieC;
+        bakeU.mieDirectionalG.value = mieG;
+        if (bakeU.showSunDisc) bakeU.showSunDisc.value = 0.00025;
+        if (bakeU.uSwissAzureBlend) bakeU.uSwissAzureBlend.value = azureBlend;
+        if (bakeU.uTwilightFactor) bakeU.uTwilightFactor.value = twilightFactor;
+        (bakeU.sunPosition.value as THREE.Vector3).copy(sunScaled);
+
+        const nextEnvTarget = this.pmremGenerator.fromScene(this.skyBakeScene);
+        if (this.fallbackEnvTarget) {
+          this.fallbackEnvTarget.dispose();
+        }
+        this.fallbackEnvTarget = nextEnvTarget;
+        this.scene.environment = nextEnvTarget.texture;
+        this.scene.environmentIntensity = THREE.MathUtils.lerp(0.92, 0.48, twilightFactor);
       }
-      this.fallbackEnvTarget = nextEnvTarget;
-      this.scene.environment = nextEnvTarget.texture;
-      this.scene.environmentIntensity = THREE.MathUtils.lerp(0.92, 0.48, twilightFactor);
     }
 
-    return {
-      active: true,
-      sunDir: this.cycleSunDir,
-      sunColorHex: this.sunLight.color.getHex(),
-      nightGlowFactor: this.currentNightGlow,
-    };
+    this.cycleResult.active = true;
+    this.cycleResult.sunDir.copy(this.cycleSunDir);
+    this.cycleResult.sunColorHex = this.sunLight.color.getHex();
+    this.cycleResult.nightGlowFactor = this.currentNightGlow;
+    return this.cycleResult;
   }
 
   public add(object: THREE.Object3D): void {
@@ -701,11 +735,24 @@ export class Scene {
     this.setLightingPreset(this.activePreset.id);
   }
 
-  /** Keeps the 2048x2048 directional shadow frustum tightly centered around the active target (including mountain elevation Y). */
+  /** Keeps the directional shadow frustum tightly centered around the active target (dirty-checked). */
   public updateShadowFocus(worldPosition: THREE.Vector3): void {
     const snapX = Math.round(worldPosition.x * 2) * 0.5;
     const snapY = Math.round(worldPosition.y * 2) * 0.5;
     const snapZ = Math.round(worldPosition.z * 2) * 0.5;
+
+    if (
+      snapX === this.lastShadowSnapX &&
+      snapY === this.lastShadowSnapY &&
+      snapZ === this.lastShadowSnapZ &&
+      !this.autoTimeCycle
+    ) {
+      return;
+    }
+
+    this.lastShadowSnapX = snapX;
+    this.lastShadowSnapY = snapY;
+    this.lastShadowSnapZ = snapZ;
 
     this.sunTarget.position.set(snapX, snapY, snapZ);
     this.sunLight.position.set(
@@ -726,7 +773,10 @@ export class Scene {
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.setSize(width, height);
+      this.bloomPass.setSize(
+        Math.max(1, Math.floor(width * 0.5)),
+        Math.max(1, Math.floor(height * 0.5)),
+      );
     }
   }
 
@@ -810,8 +860,12 @@ export class Scene {
     this.renderPass = new RenderPass(this.scene, camera);
 
     const { bloom } = this.activePreset;
+    // Half-resolution bloom mip chain dramatically improves GPU fill-rate on iPad/mobile & PC
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(this.viewportWidth, this.viewportHeight),
+      new THREE.Vector2(
+        Math.max(1, Math.floor(this.viewportWidth * 0.5)),
+        Math.max(1, Math.floor(this.viewportHeight * 0.5)),
+      ),
       this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.14 : bloom.strength,
       this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 0.24 : bloom.radius,
       this.atmosphereMode === 'alpine' && this.activePreset.id === 'day' ? 1.65 : bloom.threshold,

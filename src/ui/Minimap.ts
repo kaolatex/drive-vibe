@@ -85,6 +85,15 @@ export class Minimap {
   private hoverTarget: TeleportTarget | null = null;
   private lastTelemetry: MinimapTelemetry | null = null;
 
+  // Dirty-check guards avoid wasting 2D canvas blits while vehicle/map are stationary
+  private compactDirty = true;
+  private lastCompactX = Number.NaN;
+  private lastCompactZ = Number.NaN;
+  private lastCompactHeading = Number.NaN;
+  private lastCompactAdmin = false;
+  private expandedDirty = true;
+  private lastExpandedHover: TeleportTarget | null = null;
+
   constructor(container: HTMLElement, callbacks: MinimapCallbacks = {}) {
     this.callbacks = callbacks;
 
@@ -170,9 +179,11 @@ export class Minimap {
     this.updateHoverLabel();
 
     if (expanded) {
+      this.expandedDirty = true;
       this.resizeFullCanvas();
       if (this.lastTelemetry) {
         this.renderExpanded(this.lastTelemetry);
+        this.expandedDirty = false;
       }
     }
 
@@ -189,19 +200,41 @@ export class Minimap {
     this.mapData = data;
     this.modalTitleEl.textContent = data.meta.name.toUpperCase();
     this.buildStaticCache(data);
+    this.compactDirty = true;
+    this.expandedDirty = true;
     this.resizeFullCanvas();
   }
 
   public update(telemetry: Readonly<MinimapTelemetry>): void {
     this.lastTelemetry = telemetry;
-    this.renderCompact(telemetry);
-    if (this.expanded) {
+    const focus =
+      telemetry.isAdminMode && telemetry.adminCam ? telemetry.adminCam : telemetry.vehicle;
+    const movedCompact =
+      this.compactDirty ||
+      telemetry.isAdminMode !== this.lastCompactAdmin ||
+      Math.abs(focus.x - this.lastCompactX) > 0.35 ||
+      Math.abs(focus.z - this.lastCompactZ) > 0.35 ||
+      Math.abs(focus.heading - this.lastCompactHeading) > 0.012;
+
+    if (movedCompact) {
+      this.compactDirty = false;
+      this.lastCompactAdmin = telemetry.isAdminMode;
+      this.lastCompactX = focus.x;
+      this.lastCompactZ = focus.z;
+      this.lastCompactHeading = focus.heading;
+      this.renderCompact(telemetry);
+    }
+
+    if (this.expanded && (this.expandedDirty || movedCompact || this.hoverTarget !== this.lastExpandedHover)) {
+      this.expandedDirty = false;
+      this.lastExpandedHover = this.hoverTarget;
       this.renderExpanded(telemetry);
     }
   }
 
   public resize(): void {
     if (this.expanded) {
+      this.expandedDirty = true;
       this.resizeFullCanvas();
     }
   }
@@ -657,12 +690,14 @@ export class Minimap {
     const world = this.canvasEventToWorld(event);
     if (!world) return;
     this.hoverTarget = this.findNearestRoad(world[0], world[1]);
+    this.expandedDirty = true;
     this.fullCanvas.style.cursor = this.hoverTarget ? 'crosshair' : 'default';
     this.updateHoverLabel();
   };
 
   private readonly handleFullPointerLeave = (): void => {
     this.hoverTarget = null;
+    this.expandedDirty = true;
     this.updateHoverLabel();
   };
 

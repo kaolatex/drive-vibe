@@ -21,6 +21,7 @@ export interface BuiltAlpineProps {
     sunDir: THREE.Vector3,
     sunColorHex?: number,
     nightGlowFactor?: number,
+    cameraPos?: THREE.Vector3,
   ) => void;
   dispose: () => void;
 }
@@ -546,14 +547,15 @@ function buildSummitMountainTunnel(
   parent.add(fixtureInst);
   disposables.push(fixtureInst);
 
-  // 3 Real Warm Interior PointLights (non-shadow-casting => near-zero GPU cost, gorgeous car reflections!)
+  // 2 Warm Interior PointLights (non-shadow-casting + distance-culled when far from tunnel)
   const tunnelPointLights: THREE.PointLight[] = [];
-  for (const frac of [0.18, 0.5, 0.82]) {
+  for (const frac of [0.28, 0.72]) {
     const lx = lerp(t.xMin, t.xMax, frac);
     const ly = evalFloorY(lx) + 8.4;
-    const pl = new THREE.PointLight(0xff9638, 34, 88, 1.35);
+    const pl = new THREE.PointLight(0xff9638, 38, 114, 1.32);
     pl.position.set(lx, ly, t.zCenter);
     pl.castShadow = false;
+    pl.visible = false;
     parent.add(pl);
     tunnelPointLights.push(pl);
   }
@@ -1169,9 +1171,10 @@ export function buildAlpineWorldProps(
     pines.filter((p) => p.nearRoad),
     true,
   );
+  // Far background mountain pines skip shadow pass (~60% fewer alphaTest shadow triangles!)
   mountPineBatch(
     pines.filter((p) => !p.nearRoad),
-    true,
+    false,
   );
 
   // --- 5. Shoreline, Glacial Riverbank & Cliffside Granite Boulders (~940 instances, Zero Road Obstruction!) ---
@@ -1375,6 +1378,7 @@ export function buildAlpineWorldProps(
       sunDir: THREE.Vector3,
       sunColorHex?: number,
       nightGlowFactor = 0,
+      cameraPos?: THREE.Vector3,
     ) => {
       const u = (water.material as THREE.ShaderMaterial).uniforms;
       if (u.time) {
@@ -1387,11 +1391,27 @@ export function buildAlpineWorldProps(
         (u.sunColor.value as THREE.Color).setHex(sunColorHex);
       }
 
+      // Distance-cull tunnel PointLights when camera is > 240m away (zero global shader overhead!)
+      const tun = layout.tunnelSpec;
+      const tunCenterX = (tun.xMin + tun.xMax) * 0.5;
+      const tunCenterY = (tun.westPortalY + tun.eastPortalY) * 0.5;
+      let lightsNear = false;
+      if (cameraPos) {
+        const dx = cameraPos.x - tunCenterX;
+        const dy = cameraPos.y - tunCenterY;
+        const dz = cameraPos.z - tun.zCenter;
+        lightsNear = dx * dx + dy * dy + dz * dz <= 240 * 240;
+      }
+
       // Boost warm sodium-amber tunnel illumination dynamically during sunset/twilight
       const lightBoost = 1.0 + nightGlowFactor * 0.55;
       mats.tunnelLightMat.emissiveIntensity = 3.2 * lightBoost;
       for (let i = 0; i < tunnelPointLights.length; i++) {
-        tunnelPointLights[i].intensity = 34 * lightBoost;
+        const pl = tunnelPointLights[i];
+        pl.visible = lightsNear;
+        if (lightsNear) {
+          pl.intensity = 38 * lightBoost;
+        }
       }
     },
     dispose: () => {

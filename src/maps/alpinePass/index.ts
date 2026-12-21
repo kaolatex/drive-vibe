@@ -453,8 +453,9 @@ export function buildAlpinePassWorld(
     update: (dt: number, cameraPos?: THREE.Vector3) => {
       elapsedSec += dt;
       mats.updateTime(elapsedSec);
-      props.updateWater(dt, activeSunDir, activeSunColorHex, activeNightGlow);
-      cloudDome.update(dt, cameraPos ?? defaultCamPos);
+      const camPos = cameraPos ?? defaultCamPos;
+      props.updateWater(dt, activeSunDir, activeSunColorHex, activeNightGlow, camPos);
+      cloudDome.update(dt, camPos);
     },
     dispose: () => {
       cloudDome.dispose();
