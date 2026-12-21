@@ -66,6 +66,12 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
       },
       {
         badge: 'IMPROVED',
+        title: 'Unified Sun Cycle, Reflections & Mobile Performance',
+        description:
+          'รวมแหล่งกำเนิดแสงดวงอาทิตย์จุดเดียวเชื่อมท้องฟ้า แดด หมอก เงาสะท้อนตัวรถ (angle-triggered PMREM) และเงาตามรถแบบ texel-snapped พร้อมเพิ่มความลื่นไหลด้วย Half-Res Bloom, Pixel Ratio cap และตัดเงาต้นไม้ระยะไกล/ไฟอุโมงค์นอกระยะ',
+      },
+      {
+        badge: 'IMPROVED',
         title: 'Camera Stability & Off-Road Grounding',
         description:
           'ลดอาการจอสั่นที่ความเร็วสูงด้วย fixed-timestep interpolation และ micro-vibration แบบจำกัดเพดาน พร้อมแก้รถลอยบนเนินหญ้าและปรับแรงต้าน/แรงยึดเกาะข้ามขอบถนนให้นุ่มนวลขึ้น',

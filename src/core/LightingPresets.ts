@@ -68,14 +68,14 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     },
     // Aligned to the exact sun position in `public/sky/day.jpg`
     sunOffset: [51, 72, 48],
-    sunColor: 0xfff5e0,
-    sunIntensity: 2.38,
-    hemiSkyColor: 0x8cc8ff,
-    hemiGroundColor: 0xc2a178,
-    hemiIntensity: 0.86,
-    fogColor: 0xb6d0e6,
-    fogDensity: 0.0005,
-    exposure: 1.04,
+    sunColor: 0xfff5e4,
+    sunIntensity: 3.15,
+    hemiSkyColor: 0x72b6ff,
+    hemiGroundColor: 0x5c4f3a,
+    hemiIntensity: 0.56,
+    fogColor: 0x9ec6e8,
+    fogDensity: 0.00042,
+    exposure: 0.96,
     bloom: {
       strength: 0.34,
       radius: 0.32,
@@ -112,14 +112,14 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     },
     // Aligned to the exact Eastern sunrise disc in `public/sky/morning.jpg`
     sunOffset: [96, 18, -14],
-    sunColor: 0xffd292,
-    sunIntensity: 2.38,
-    hemiSkyColor: 0xaad0f5,
-    hemiGroundColor: 0xb8946e,
-    hemiIntensity: 0.75,
-    fogColor: 0xdccbb8,
-    fogDensity: 0.0006,
-    exposure: 1.0,
+    sunColor: 0xffcb86,
+    sunIntensity: 2.9,
+    hemiSkyColor: 0x90bff0,
+    hemiGroundColor: 0x584634,
+    hemiIntensity: 0.44,
+    fogColor: 0xd6bfa8,
+    fogDensity: 0.00052,
+    exposure: 0.95,
     bloom: {
       strength: 0.42,
       radius: 0.36,
@@ -156,14 +156,14 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     },
     // Aligned directly to the glowing fiery orange sun setting over Bangsaen Sea in `public/sky/sunset.jpg`
     sunOffset: [-92, 16, 36],
-    sunColor: 0xff8d4a,
-    sunIntensity: 2.55,
-    hemiSkyColor: 0x7384c8,
-    hemiGroundColor: 0x7d573e,
-    hemiIntensity: 0.62,
-    fogColor: 0xc48b6e,
-    fogDensity: 0.00066,
-    exposure: 0.96,
+    sunColor: 0xff873e,
+    sunIntensity: 3.1,
+    hemiSkyColor: 0x6273b8,
+    hemiGroundColor: 0x453124,
+    hemiIntensity: 0.36,
+    fogColor: 0xc8825d,
+    fogDensity: 0.00058,
+    exposure: 0.92,
     bloom: {
       strength: 0.54,
       radius: 0.4,
@@ -186,6 +186,278 @@ export const LIGHTING_PRESETS: Record<LightingPresetId, LightingPreset> = {
     streetLampEmissiveIntensity: 2.45,
   },
 };
+
+export interface SunCycleKeyframe {
+  readonly phase: number;
+  /** Sun elevation angle above horizon in degrees (0° = horizon, 90° = zenith) */
+  readonly elevationDeg: number;
+  /** Sun compass azimuth in degrees (0° = +Z South, 90° = +X East, -90° = -X West) */
+  readonly azimuthDeg: number;
+  readonly sunColor: number;
+  readonly sunIntensity: number;
+  readonly hemiSkyColor: number;
+  readonly hemiGroundColor: number;
+  readonly hemiIntensity: number;
+  readonly fogColor: number;
+  readonly fogDensity: number;
+  readonly exposure: number;
+  readonly envIntensity: number;
+  readonly bloomStrength: number;
+  readonly turbidity: number;
+  readonly rayleigh: number;
+  readonly mieCoefficient: number;
+  readonly mieDirectionalG: number;
+  readonly azureBlend: number;
+  readonly twilightFactor: number;
+  readonly nightGlow: number;
+}
+
+/** Pre-allocated mutable output struct for Zero-GC per-frame sun cycle evaluation. */
+export interface SunCycleState {
+  phase: number;
+  elevationDeg: number;
+  azimuthDeg: number;
+  sunDirX: number;
+  sunDirY: number;
+  sunDirZ: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSkyColor: number;
+  hemiGroundColor: number;
+  hemiIntensity: number;
+  fogColor: number;
+  fogDensity: number;
+  exposure: number;
+  envIntensity: number;
+  bloomStrength: number;
+  turbidity: number;
+  rayleigh: number;
+  mieCoefficient: number;
+  mieDirectionalG: number;
+  azureBlend: number;
+  twilightFactor: number;
+  nightGlow: number;
+}
+
+export const SUN_CYCLE_DURATION_SEC = 135;
+
+/**
+ * Single Source of Truth for the physical Sun Cycle (Midday -> Golden Sunset -> Blue-Hour Twilight -> Sunrise).
+ * Key-to-Fill balance keeps directional sunlight crisp and dominant while HemisphereLight provides subtle
+ * sky-vs-ground bounce without washing out shadows.
+ */
+export const SUN_CYCLE_KEYFRAMES: readonly SunCycleKeyframe[] = [
+  // 0.00 — Crisp Midday (High warm-white sun, deep azure sky fill, crisp shadow contrast)
+  {
+    phase: 0.0,
+    elevationDeg: 40,
+    azimuthDeg: 52,
+    sunColor: 0xfff5e4,
+    sunIntensity: 3.55,
+    hemiSkyColor: 0x5ca8ff,
+    hemiGroundColor: 0x334726,
+    hemiIntensity: 0.46,
+    fogColor: 0x99cbf2,
+    fogDensity: 0.00018,
+    exposure: 0.92,
+    envIntensity: 0.88,
+    bloomStrength: 0.14,
+    turbidity: 2.0,
+    rayleigh: 2.25,
+    mieCoefficient: 0.0042,
+    mieDirectionalG: 0.78,
+    azureBlend: 0.68,
+    twilightFactor: 0.0,
+    nightGlow: 0.0,
+  },
+  // 0.28 — Golden Sunset (Low fiery orange sun, cool blue-violet shadow fill)
+  {
+    phase: 0.28,
+    elevationDeg: 11,
+    azimuthDeg: -66,
+    sunColor: 0xff873e,
+    sunIntensity: 3.05,
+    hemiSkyColor: 0x6273b8,
+    hemiGroundColor: 0x453124,
+    hemiIntensity: 0.34,
+    fogColor: 0xc8825d,
+    fogDensity: 0.00028,
+    exposure: 0.90,
+    envIntensity: 0.58,
+    bloomStrength: 0.32,
+    turbidity: 8.8,
+    rayleigh: 3.1,
+    mieCoefficient: 0.0095,
+    mieDirectionalG: 0.86,
+    azureBlend: 0.08,
+    twilightFactor: 0.18,
+    nightGlow: 0.78,
+  },
+  // 0.50 — Blue-Hour Twilight (Low violet-blue rim glow, headlights & tunnel lights stand out)
+  {
+    phase: 0.50,
+    elevationDeg: 7,
+    azimuthDeg: -152,
+    sunColor: 0x7ba0e8,
+    sunIntensity: 0.95,
+    hemiSkyColor: 0x283e78,
+    hemiGroundColor: 0x161f18,
+    hemiIntensity: 0.28,
+    fogColor: 0x263963,
+    fogDensity: 0.00031,
+    exposure: 0.86,
+    envIntensity: 0.36,
+    bloomStrength: 0.40,
+    turbidity: 4.4,
+    rayleigh: 2.7,
+    mieCoefficient: 0.0045,
+    mieDirectionalG: 0.78,
+    azureBlend: 0.04,
+    twilightFactor: 0.72,
+    nightGlow: 1.0,
+  },
+  // 0.75 — Morning Sunrise (Crisp rose-gold eastern sun, clean pale-blue fill)
+  {
+    phase: 0.75,
+    elevationDeg: 17,
+    azimuthDeg: 98,
+    sunColor: 0xffca84,
+    sunIntensity: 2.9,
+    hemiSkyColor: 0x8fc0f0,
+    hemiGroundColor: 0x48402e,
+    hemiIntensity: 0.40,
+    fogColor: 0xd6bfa8,
+    fogDensity: 0.00025,
+    exposure: 0.93,
+    envIntensity: 0.72,
+    bloomStrength: 0.22,
+    turbidity: 5.4,
+    rayleigh: 2.05,
+    mieCoefficient: 0.0068,
+    mieDirectionalG: 0.82,
+    azureBlend: 0.28,
+    twilightFactor: 0.04,
+    nightGlow: 0.24,
+  },
+];
+
+export function createSunCycleState(): SunCycleState {
+  return {
+    phase: 0,
+    elevationDeg: 40,
+    azimuthDeg: 52,
+    sunDirX: 0.60,
+    sunDirY: 0.64,
+    sunDirZ: 0.47,
+    sunColor: 0xfff5e4,
+    sunIntensity: 3.55,
+    hemiSkyColor: 0x5ca8ff,
+    hemiGroundColor: 0x334726,
+    hemiIntensity: 0.46,
+    fogColor: 0x99cbf2,
+    fogDensity: 0.00018,
+    exposure: 0.92,
+    envIntensity: 0.88,
+    bloomStrength: 0.14,
+    turbidity: 2.0,
+    rayleigh: 2.25,
+    mieCoefficient: 0.0042,
+    mieDirectionalG: 0.78,
+    azureBlend: 0.68,
+    twilightFactor: 0.0,
+    nightGlow: 0.0,
+  };
+}
+
+function lerpScalar(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpAngleDeg(a: number, b: number, t: number): number {
+  let delta = ((b - a + 540) % 360) - 180;
+  if (delta < -180) delta += 360;
+  return a + delta * t;
+}
+
+function lerpHexColor(hexA: number, hexB: number, t: number): number {
+  const ar = (hexA >> 16) & 0xff;
+  const ag = (hexA >> 8) & 0xff;
+  const ab = hexA & 0xff;
+  const br = (hexB >> 16) & 0xff;
+  const bg = (hexB >> 8) & 0xff;
+  const bb = hexB & 0xff;
+  const r = Math.round(lerpScalar(ar, br, t));
+  const g = Math.round(lerpScalar(ag, bg, t));
+  const b = Math.round(lerpScalar(ab, bb, t));
+  return (r << 16) | (g << 8) | b;
+}
+
+/**
+ * Zero-GC Sun Cycle evaluator: computes exact sun elevation, azimuth, normalized `sunDirection`
+ * vector, color temperature, key/fill intensities, fog horizon color, and sky scattering uniforms
+ * from a single normalized Time-of-Day phase (`[0, 1)`).
+ */
+export function evaluateSunCycle(phase: number, out: SunCycleState): SunCycleState {
+  const wrapped = ((phase % 1) + 1) % 1;
+  const frames = SUN_CYCLE_KEYFRAMES;
+
+  let idxA = frames.length - 1;
+  let idxB = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const next = (i + 1) % frames.length;
+    const pA = frames[i].phase;
+    const pB = next === 0 ? 1.0 : frames[next].phase;
+    if (wrapped >= pA && wrapped < pB) {
+      idxA = i;
+      idxB = next;
+      break;
+    }
+  }
+
+  const kfA = frames[idxA];
+  const kfB = frames[idxB];
+  const startP = kfA.phase;
+  const endP = idxB === 0 ? 1.0 : kfB.phase;
+  const rawT = Math.min(Math.max((wrapped - startP) / Math.max(1e-4, endP - startP), 0), 1);
+  // Quintic smootherstep keeps transitions silky across sunrise, midday, sunset & twilight
+  const t = rawT * rawT * rawT * (rawT * (rawT * 6 - 15) + 10);
+
+  const elevDeg = lerpScalar(kfA.elevationDeg, kfB.elevationDeg, t);
+  const azimDeg = lerpAngleDeg(kfA.azimuthDeg, kfB.azimuthDeg, t);
+  const elevRad = (elevDeg * Math.PI) / 180;
+  const azimRad = (azimDeg * Math.PI) / 180;
+  const cosElev = Math.cos(elevRad);
+
+  out.phase = wrapped;
+  out.elevationDeg = elevDeg;
+  out.azimuthDeg = azimDeg;
+  out.sunDirX = cosElev * Math.sin(azimRad);
+  out.sunDirY = Math.sin(elevRad);
+  out.sunDirZ = cosElev * Math.cos(azimRad);
+
+  out.sunColor = lerpHexColor(kfA.sunColor, kfB.sunColor, t);
+  out.sunIntensity = lerpScalar(kfA.sunIntensity, kfB.sunIntensity, t);
+  out.hemiSkyColor = lerpHexColor(kfA.hemiSkyColor, kfB.hemiSkyColor, t);
+  out.hemiGroundColor = lerpHexColor(kfA.hemiGroundColor, kfB.hemiGroundColor, t);
+  out.hemiIntensity = lerpScalar(kfA.hemiIntensity, kfB.hemiIntensity, t);
+  out.fogColor = lerpHexColor(kfA.fogColor, kfB.fogColor, t);
+  out.fogDensity = lerpScalar(kfA.fogDensity, kfB.fogDensity, t);
+  out.exposure = lerpScalar(kfA.exposure, kfB.exposure, t);
+  out.envIntensity = lerpScalar(kfA.envIntensity, kfB.envIntensity, t);
+  out.bloomStrength = lerpScalar(kfA.bloomStrength, kfB.bloomStrength, t);
+  out.turbidity = lerpScalar(kfA.turbidity, kfB.turbidity, t);
+  out.rayleigh = lerpScalar(kfA.rayleigh, kfB.rayleigh, t);
+  out.mieCoefficient = lerpScalar(kfA.mieCoefficient, kfB.mieCoefficient, t);
+  out.mieDirectionalG = lerpScalar(kfA.mieDirectionalG, kfB.mieDirectionalG, t);
+  out.azureBlend = lerpScalar(kfA.azureBlend, kfB.azureBlend, t);
+  out.twilightFactor = lerpScalar(kfA.twilightFactor, kfB.twilightFactor, t);
+  out.nightGlow = lerpScalar(kfA.nightGlow, kfB.nightGlow, t);
+  return out;
+}
+
+export function getPresetCyclePhase(presetId: LightingPresetId): number {
+  return presetId === 'sunset' ? 0.28 : presetId === 'morning' ? 0.75 : 0.0;
+}
 
 export function getNextLightingPresetId(current: LightingPresetId): LightingPresetId {
   const idx = LIGHTING_PRESET_ORDER.indexOf(current);
