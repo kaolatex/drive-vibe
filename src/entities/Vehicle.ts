@@ -57,6 +57,8 @@ export class Vehicle {
   private disposed = false;
 
   // Reusable objects for zero-allocation per-frame camera/audio updates
+  private readonly renderPosition = new THREE.Vector3();
+  private renderHeading = 0;
   private readonly cameraTarget: CameraTarget;
   private readonly audioTelemetry: EngineAudioTelemetry = {
     rpm: 0,
@@ -96,10 +98,12 @@ export class Vehicle {
     };
 
     const state = this.physics.getState();
+    this.renderPosition.copy(state.position);
+    this.renderHeading = state.heading;
     this.cameraTarget = {
-      position: state.position,
+      position: this.renderPosition,
       quaternion: this.root.quaternion,
-      heading: state.heading,
+      heading: this.renderHeading,
       velocity: state.velocity,
       speedKmh: state.speedKmh,
       hoodOffset: new THREE.Vector3(hoodCfg.x, hoodCfg.y, hoodCfg.z),
@@ -135,7 +139,9 @@ export class Vehicle {
   public setPose(position: THREE.Vector3, heading: number): void {
     this.physics.reset(position, heading);
     const synced = this.physics.getState();
-    this.root.position.copy(synced.position);
+    this.renderPosition.copy(synced.position);
+    this.renderHeading = heading;
+    this.root.position.copy(this.renderPosition);
     this.root.rotation.set(0, heading, 0);
   }
 
@@ -150,6 +156,9 @@ export class Vehicle {
 
   public shiftOrigin(dx: number, dy: number, dz: number): void {
     this.physics.shiftPosition(dx, dy, dz);
+    this.renderPosition.x += dx;
+    this.renderPosition.y += dy;
+    this.renderPosition.z += dz;
     this.root.position.x += dx;
     this.root.position.y += dy;
     this.root.position.z += dz;
@@ -169,7 +178,7 @@ export class Vehicle {
 
   public getCameraTarget(): Readonly<CameraTarget> {
     const state = this.physics.getState();
-    this.cameraTarget.heading = state.heading;
+    this.cameraTarget.heading = this.renderHeading;
     this.cameraTarget.speedKmh = state.speedKmh;
     return this.cameraTarget;
   }
@@ -179,13 +188,14 @@ export class Vehicle {
     this.physics.step(input, fixedDt);
   }
 
-  /** Syncs 3D visual transforms, wheel animations, brake lights, and decoupled engine audio. */
-  public update(dt: number): void {
+  /** Syncs 3D visual transforms (alpha-interpolated for jitter-free 60/120 Hz motion), wheels, lights, and audio. */
+  public update(dt: number, alpha = 1): void {
     const state = this.physics.getState();
 
-    // Update world root position and yaw
-    this.root.position.copy(state.position);
-    this.root.rotation.set(0, state.heading, 0);
+    // Interpolate pose between previous and current fixed physics steps (eliminates 60 Hz vs 120 Hz stutter!)
+    this.renderHeading = this.physics.copyInterpolatedPose(alpha, this.renderPosition);
+    this.root.position.copy(this.renderPosition);
+    this.root.rotation.set(0, this.renderHeading, 0);
 
     // Apply pitch (squat/dive) and either motorcycle inward lean or 4-wheel car roll
     const maxLeanDeg = this.config.physics.maxLeanAngleDeg;

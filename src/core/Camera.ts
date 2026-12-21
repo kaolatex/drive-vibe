@@ -78,9 +78,13 @@ export class Camera {
   private initialized = false;
   private followYaw = 0;
   private prevForwardSpeed = 0;
+  private smoothedLonAccel = 0;
   private accelSpringOffset = 0;
   private lateralShiftOffset = 0;
+  private smoothedGroundY = 0;
+  private hasSmoothedGroundY = false;
   private shakeClock = 0;
+  private smoothedShakeAmp = 0;
 
   // Free-look offset applied smoothly on top of Chase / Hood views
   private freeLookYaw = 0;
@@ -152,6 +156,9 @@ export class Camera {
     this.followYaw = heading;
     this.freeLookYaw = 0;
     this.freeLookPitch = 0;
+    this.smoothedLonAccel = 0;
+    this.accelSpringOffset = 0;
+    this.hasSmoothedGroundY = false;
     this.lobbyInitialized = false;
   }
 
@@ -198,6 +205,9 @@ export class Camera {
     this.adminPos.x += dx;
     this.adminPos.y += dy;
     this.adminPos.z += dz;
+    if (this.hasSmoothedGroundY) {
+      this.smoothedGroundY += dy;
+    }
   }
 
   public setLobbyScene(sceneId: LobbySceneId): void {
@@ -529,7 +539,7 @@ export class Camera {
   }
 
   public update(target: CameraTarget, dt: number): void {
-    const safeDt = Math.max(dt, 1e-4);
+    const safeDt = Math.min(Math.max(dt, 1e-4), 0.05);
     const mode = this.getMode();
     const speedRatio = THREE.MathUtils.clamp(target.speedKmh / MAX_SPEED_REF_KMH, 0, 1);
 
@@ -629,13 +639,18 @@ export class Camera {
     // 2. Natural driving auto-recenter for free-look offsets
     this.updateFreeLookRecenter(target.speedKmh, speedRatio, dt);
 
-    // 3. Bounded longitudinal acceleration spring (communicates G-forces without speed lag!)
-    const lonAccel = THREE.MathUtils.clamp((forwardSpeed - this.prevForwardSpeed) / dt, -18, 16);
+    // 3. Low-pass filtered longitudinal acceleration spring (eliminates discrete fixed-step buzzing!)
+    const rawLonAccel = THREE.MathUtils.clamp((forwardSpeed - this.prevForwardSpeed) / dt, -16, 14);
     this.prevForwardSpeed = forwardSpeed;
+    this.smoothedLonAccel = THREE.MathUtils.lerp(
+      this.smoothedLonAccel,
+      rawLonAccel,
+      1 - Math.exp(-5.5 * dt),
+    );
 
-    // Pull back slightly on hard acceleration (+0.52m max), lean forward slightly on braking (-0.24m)
-    const targetAccelOffset = THREE.MathUtils.clamp(lonAccel * 0.042, -0.24, 0.52);
-    const springAlpha = 1 - Math.exp(-6.5 * dt);
+    // Pull back slightly on hard acceleration (+0.42m max), lean forward slightly on braking (-0.20m)
+    const targetAccelOffset = THREE.MathUtils.clamp(this.smoothedLonAccel * 0.034, -0.2, 0.42);
+    const springAlpha = 1 - Math.exp(-4.8 * dt);
     this.accelSpringOffset = THREE.MathUtils.lerp(
       this.accelSpringOffset,
       targetAccelOffset,
@@ -643,12 +658,25 @@ export class Camera {
     );
 
     // Subtle lateral shift during corners/drifts to open sightlines into the turn
-    const targetLateralShift = THREE.MathUtils.clamp(lateralSpeed * 0.032, -0.32, 0.32);
+    const targetLateralShift = THREE.MathUtils.clamp(lateralSpeed * 0.03, -0.3, 0.3);
     this.lateralShiftOffset = THREE.MathUtils.lerp(
       this.lateralShiftOffset,
       targetLateralShift,
-      1 - Math.exp(-6.0 * dt),
+      1 - Math.exp(-5.2 * dt),
     );
+
+    // Smooth vertical ground tracking so small off-road terrain bumps never jolt the horizon
+    if (!this.hasSmoothedGroundY || Math.abs(target.position.y - this.smoothedGroundY) > 6.0) {
+      this.smoothedGroundY = target.position.y;
+      this.hasSmoothedGroundY = true;
+    } else {
+      const yTrackAlpha = 1 - Math.exp(-11.5 * dt);
+      this.smoothedGroundY = THREE.MathUtils.lerp(
+        this.smoothedGroundY,
+        target.position.y,
+        yTrackAlpha,
+      );
+    }
 
     // 4. Compute exact camera coordinates in the vehicle's local spherical frame (ZERO world-space lag)
     const targetBaseDist = target.chaseDistance ?? CHASE_BASE_DISTANCE;
@@ -676,32 +704,39 @@ export class Camera {
     const camRightX = cosYaw;
     const camRightZ = -sinYaw;
 
-    // Subtle high-speed aerodynamic/road micro-vibration above 100 km/h
+    // Gentle, capped high-speed aerodynamic micro-vibration (never nauseating, never blurs HUD)
+    const speedExcess = THREE.MathUtils.clamp((target.speedKmh - 130) / 140, 0, 1);
+    const targetShakeAmp = speedExcess * speedExcess * 0.0045;
+    this.smoothedShakeAmp = THREE.MathUtils.lerp(
+      this.smoothedShakeAmp,
+      targetShakeAmp,
+      1 - Math.exp(-6.0 * dt),
+    );
     let shakeX = 0;
     let shakeY = 0;
-    if (target.speedKmh > 100) {
-      this.shakeClock += dt * (18 + speedRatio * 14);
-      const shakeAmp = Math.pow((target.speedKmh - 100) / 160, 1.5) * 0.018;
-      shakeX = Math.sin(this.shakeClock * 1.7) * shakeAmp * 0.6;
-      shakeY = Math.cos(this.shakeClock * 2.3) * shakeAmp;
+    if (this.smoothedShakeAmp > 0.0001) {
+      this.shakeClock += dt * (9.0 + speedRatio * 5.0);
+      shakeX = Math.sin(this.shakeClock * 1.15) * this.smoothedShakeAmp * 0.55;
+      shakeY = Math.cos(this.shakeClock * 1.45) * this.smoothedShakeAmp;
     }
 
     // Fade lateral corner shift out while user is free-looking around the car
     const freeLookBlend = THREE.MathUtils.clamp(Math.abs(this.freeLookYaw) / 0.35, 0, 1);
     const activeLateral = this.lateralShiftOffset * (1 - freeLookBlend);
+    const baseY = this.smoothedGroundY;
 
     this.desiredPos.set(
       target.position.x + sinYaw * horizontalDist + camRightX * (activeLateral + shakeX),
-      Math.max(0.35, target.position.y + verticalOffset + shakeY),
+      Math.max(0.35, baseY + verticalOffset + shakeY),
       target.position.z + cosYaw * horizontalDist + camRightZ * (activeLateral + shakeX),
     );
 
-    // Look ahead of the car when behind it; smoothly center look-at on the car when orbiting around it
+    // Look ahead of the car when behind it; apply matching micro-offset to keep horizon calm (zero rotational whip!)
     const lookAheadDist = CHASE_LOOK_AHEAD * (1 - freeLookBlend);
     this.desiredLookAt.set(
-      target.position.x - sinYaw * lookAheadDist,
-      target.position.y + CHASE_LOOK_HEIGHT,
-      target.position.z - cosYaw * lookAheadDist,
+      target.position.x - sinYaw * lookAheadDist + camRightX * shakeX * 0.75,
+      baseY + CHASE_LOOK_HEIGHT + shakeY * 0.75,
+      target.position.z - cosYaw * lookAheadDist + camRightZ * shakeX * 0.75,
     );
 
     this.camera.position.copy(this.desiredPos);

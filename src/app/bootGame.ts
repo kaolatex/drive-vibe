@@ -468,7 +468,7 @@ export function bootGame(): void {
       }
       activeVehicle.fixedUpdate(input.getState(), fixedDt);
     },
-    onRenderUpdate: (dt) => {
+    onRenderUpdate: (dt, alpha) => {
       if (dt > 0.0005 && dt < 0.5) {
         smoothedFps = THREE.MathUtils.lerp(smoothedFps, 1 / dt, 0.12);
         fpsAccumSec += dt;
@@ -492,7 +492,7 @@ export function bootGame(): void {
       }
       activeVehicle.setEnvironmentNightFactor(cycleState.nightGlowFactor);
 
-      activeVehicle.update(dt);
+      activeVehicle.update(dt, alpha);
       worldManager.update(dt, camera.camera.position);
 
       const camTarget = activeVehicle.getCameraTarget();

@@ -387,6 +387,8 @@ export interface BuiltValleyLayout {
   readonly minimapData: OsmMapData;
   getWaterDepth: (x: number, z: number) => number;
   sampleTerrainHeight: (x: number, z: number) => number;
+  /** Exact Zero-GC barycentric height matching the rendered GPU terrain triangles. */
+  sampleTerrainMeshHeight: (x: number, z: number) => number;
   sampleTerrainNormal: (x: number, z: number) => { nx: number; ny: number; nz: number };
   findClosestRoad: (x: number, z: number, hintY?: number) => ClosestRoadHit | null;
   findPullOffAt: (x: number, z: number) => { pullOff: ScenicPullOff; blend: number } | null;
@@ -1214,6 +1216,53 @@ export function buildAlpineValleyLayout(): BuiltValleyLayout {
   terrainGeo.setIndex(new THREE.BufferAttribute(indices, 1));
   terrainGeo.computeVertexNormals();
 
+  // Exact Zero-GC barycentric evaluator matching the exact terrainGeo quad split: (a, c, b) / (b, c, d)
+  const sampleTerrainMeshHeight = (x: number, z: number): number => {
+    const lastIdx = cols - 1;
+    const minCoord = gridCoords[0];
+    const maxCoord = gridCoords[lastIdx];
+    const cx = x <= minCoord ? minCoord : x >= maxCoord ? maxCoord : x;
+    const cz = z <= minCoord ? minCoord : z >= maxCoord ? maxCoord : z;
+
+    // Binary search X interval [gridCoords[i], gridCoords[i + 1]]
+    let loX = 0;
+    let hiX = lastIdx - 1;
+    while (loX < hiX) {
+      const mid = (loX + hiX + 1) >> 1;
+      if (gridCoords[mid] <= cx) loX = mid;
+      else hiX = mid - 1;
+    }
+
+    // Binary search Z interval [gridCoords[j], gridCoords[j + 1]]
+    let loZ = 0;
+    let hiZ = lastIdx - 1;
+    while (loZ < hiZ) {
+      const mid = (loZ + hiZ + 1) >> 1;
+      if (gridCoords[mid] <= cz) loZ = mid;
+      else hiZ = mid - 1;
+    }
+
+    const x0 = gridCoords[loX];
+    const x1 = gridCoords[loX + 1];
+    const z0 = gridCoords[loZ];
+    const z1 = gridCoords[loZ + 1];
+    const u = x1 > x0 ? (cx - x0) / (x1 - x0) : 0;
+    const v = z1 > z0 ? (cz - z0) / (z1 - z0) : 0;
+
+    const r0 = loZ * cols;
+    const r1 = (loZ + 1) * cols;
+    const yA = positions[(r0 + loX) * 3 + 1];
+    const yB = positions[(r0 + loX + 1) * 3 + 1];
+    const yC = positions[(r1 + loX) * 3 + 1];
+    const yD = positions[(r1 + loX + 1) * 3 + 1];
+
+    // Exact match to indices: Tri 1 = (a, c, b) when u + v <= 1; Tri 2 = (b, c, d) when u + v > 1
+    if (u + v <= 1.0) {
+      return yA + (yB - yA) * u + (yC - yA) * v;
+    }
+    return yD + (yC - yD) * (1.0 - u) + (yB - yD) * (1.0 - v);
+  };
+
   // --- 2. Build Multi-Route 2K Asphalt Road Network + Zero-Z-Fighting Junction Aprons ---
   const roadPos: number[] = [];
   const roadUv: number[] = [];
@@ -1668,6 +1717,7 @@ export function buildAlpineValleyLayout(): BuiltValleyLayout {
     minimapData,
     getWaterDepth: evaluateWaterDepth,
     sampleTerrainHeight: sampleCarvedHeight,
+    sampleTerrainMeshHeight,
     sampleTerrainNormal,
     findClosestRoad,
     findPullOffAt,

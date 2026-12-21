@@ -330,9 +330,11 @@ export function buildAlpinePassWorld(
       }
 
       // Open-World Off-Road Shoulder, Meadow, Forest Clearing or Lakeshore Pebbles
-      const terrainY = layout.sampleTerrainHeight(x, z);
+      // Query exact rendered terrain mesh triangles so tires never float or sink on grass/hills!
+      const terrainY = layout.sampleTerrainMeshHeight(x, z);
       const tn = layout.sampleTerrainNormal(x, z);
-      const skirtBlend = clamp01((hit.distXZ - asphaltHalfW) / 3.5);
+      const shoulderDropEnd = asphaltHalfW + 1.05;
+      const skirtBlend = clamp01((hit.distXZ - asphaltHalfW) / (shoulderDropEnd - asphaltHalfW));
       const blendedY = lerp(s.y + 0.06, terrainY, skirtBlend);
 
       // Outer Steep Mountain Wall / Peak Foot Perimeter Guard (only when roaming off-road!)
@@ -379,8 +381,8 @@ export function buildAlpinePassWorld(
       };
     }
 
-    // Far Open-World Meadow / Outer Basin Fallback
-    const th = layout.sampleTerrainHeight(x, z);
+    // Far Open-World Meadow / Outer Basin Fallback (exact rendered terrain mesh height)
+    const th = layout.sampleTerrainMeshHeight(x, z);
     const tn = layout.sampleTerrainNormal(x, z);
     if (boundaryPenetration === undefined) {
       const basinR = Math.hypot((x + 20) / 1065, (z + 150) / 1045);

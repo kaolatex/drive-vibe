@@ -204,6 +204,12 @@ export class VehiclePhysics {
   private groundSampler: GroundHeightSampler | null = null;
 
   private readonly state: VehiclePhysicsState;
+  private readonly prevPosition = new THREE.Vector3(0, 0, 0);
+  private prevHeading = 0;
+  private readonly isMotorcycle: boolean;
+  private readonly halfTrackWidth: number;
+  private smoothedSurfaceGrip = 1.0;
+  private smoothedRollingMult = 1.0;
   private smoothedSteerInput = 0;
   private smoothedLonG = 0;
   private smoothedHandbrake = 0;
@@ -218,12 +224,16 @@ export class VehiclePhysics {
   constructor(config: VehicleConfig) {
     this.config = config;
     const phys = config.physics;
+    this.isMotorcycle = Boolean(phys.maxLeanAngleDeg && phys.maxLeanAngleDeg > 0);
+    this.halfTrackWidth = this.isMotorcycle
+      ? 0
+      : Math.max(0.58, config.model.dimensions.width * 0.42);
     this.driftProfile =
       phys.driftProfile ??
       resolveDefaultDriftProfile(
         phys.driveType,
         phys.driftSlipFactor,
-        Boolean(phys.maxLeanAngleDeg && phys.maxLeanAngleDeg > 0),
+        this.isMotorcycle,
       );
 
     this.state = {
@@ -267,6 +277,19 @@ export class VehiclePhysics {
     this.state.position.x += dx;
     this.state.position.y += dy;
     this.state.position.z += dz;
+    this.prevPosition.x += dx;
+    this.prevPosition.y += dy;
+    this.prevPosition.z += dz;
+  }
+
+  /** Zero-GC interpolated pose between previous and current fixed physics step for smooth 60/120 Hz rendering. */
+  public copyInterpolatedPose(alpha: number, outPosition: THREE.Vector3): number {
+    const t = THREE.MathUtils.clamp(alpha, 0, 1);
+    outPosition.lerpVectors(this.prevPosition, this.state.position, t);
+    let delta = this.state.heading - this.prevHeading;
+    while (delta > Math.PI) delta -= Math.PI * 2;
+    while (delta < -Math.PI) delta += Math.PI * 2;
+    return this.prevHeading + delta * t;
   }
 
   public getState(): Readonly<VehiclePhysicsState> {
@@ -320,13 +343,20 @@ export class VehiclePhysics {
       const slopeFwd = -(g.nx * fwdX + g.nz * fwdZ) / Math.max(g.ny, 0.25);
       const slopeLat = -(g.nx * rightX + g.nz * rightZ) / Math.max(g.ny, 0.25);
       this.state.roadPitchAngle = THREE.MathUtils.clamp(Math.atan(slopeFwd), -0.35, 0.35);
-      this.state.roadRollAngle = THREE.MathUtils.clamp(-Math.atan(slopeLat), -0.25, 0.25);
+      // Right-hand rule around +Z: higher right side (+X) rotates +Z (leans left)
+      this.state.roadRollAngle = this.isMotorcycle
+        ? 0
+        : THREE.MathUtils.clamp(Math.atan(slopeLat), -0.28, 0.28);
     } else {
       this.state.roadPitchAngle = 0;
       this.state.roadRollAngle = 0;
       this.state.surface = 'asphalt';
       this.state.inTunnel = false;
     }
+    this.prevPosition.copy(this.state.position);
+    this.prevHeading = this.state.heading;
+    this.smoothedSurfaceGrip = 1.0;
+    this.smoothedRollingMult = 1.0;
     this.smoothedSteerInput = 0;
     this.smoothedLonG = 0;
     this.smoothedHandbrake = 0;
@@ -339,6 +369,10 @@ export class VehiclePhysics {
   }
 
   public step(input: Readonly<InputState>, dt: number): void {
+    // Latch pre-step pose for smooth fixed-timestep render interpolation (60/120 Hz zero jitter)
+    this.prevPosition.copy(this.state.position);
+    this.prevHeading = this.state.heading;
+
     const phys = this.config.physics;
     const dp = this.driftProfile;
     const wheelRadius = this.config.model.wheelRadius;
@@ -471,11 +505,25 @@ export class VehiclePhysics {
     }
 
     // 5. Longitudinal Forces & Dynamic Fore-Aft Weight Transfer
+    // Smooth surface transitions eliminate sudden grip/drag jolts when crossing asphalt <-> gravel <-> grass!
     const activeSurface = this.state.surface;
-    const surfaceGripMult =
-      activeSurface === 'grass' ? 0.78 : activeSurface === 'gravel' ? 0.88 : 1.0;
-    const surfaceRollingMult =
-      activeSurface === 'grass' ? 2.45 : activeSurface === 'gravel' ? 1.68 : 1.0;
+    const targetSurfaceGrip =
+      activeSurface === 'grass' ? 0.80 : activeSurface === 'gravel' ? 0.86 : 1.0;
+    const targetRollingMult =
+      activeSurface === 'grass' ? 2.25 : activeSurface === 'gravel' ? 1.55 : 1.0;
+    const surfaceBlend = 1 - Math.exp(-5.5 * dt);
+    this.smoothedSurfaceGrip = THREE.MathUtils.lerp(
+      this.smoothedSurfaceGrip,
+      targetSurfaceGrip,
+      surfaceBlend,
+    );
+    this.smoothedRollingMult = THREE.MathUtils.lerp(
+      this.smoothedRollingMult,
+      targetRollingMult,
+      surfaceBlend,
+    );
+    const surfaceGripMult = this.smoothedSurfaceGrip;
+    const surfaceRollingMult = this.smoothedRollingMult;
 
     const torqueMult = this.sampleTorqueCurve(this.state.rpm);
     const effectiveThrottle = this.shiftCutTimer > 0 ? 0 : engineThrottle * revLimiterCut;
@@ -520,6 +568,11 @@ export class VehiclePhysics {
       phys.rollingResistance * surfaceRollingMult * phys.mass * GRAVITY * Math.sign(forwardSpeed);
     if (Math.abs(forwardSpeed) > 0.05) {
       longitudinalForce -= aeroDrag + rollingDrag;
+      // Progressive soft grass/gravel viscous drag so off-road trims high speed naturally without slamming brakes
+      const offroadFactor = THREE.MathUtils.clamp((surfaceRollingMult - 1.0) / 1.25, 0, 1);
+      if (offroadFactor > 0.01) {
+        longitudinalForce -= offroadFactor * phys.mass * forwardSpeed * 0.075;
+      }
     }
     if (this.groundSampler && Math.abs(this.state.roadPitchAngle) > 0.004) {
       longitudinalForce -= Math.sin(this.state.roadPitchAngle) * phys.mass * GRAVITY * 0.65;
@@ -873,7 +926,7 @@ export class VehiclePhysics {
         );
       }
 
-      // Open-World Shoreline & Steep Outer Mountain Foot Perimeter Deflector
+      // Open-World Shoreline & Steep Outer Mountain Foot Perimeter Deflector (soft glide, no bouncy trampoline!)
       if (
         ground.boundaryPenetration !== undefined &&
         ground.boundaryPenetration > 0 &&
@@ -882,14 +935,14 @@ export class VehiclePhysics {
       ) {
         const px = ground.boundaryPushX;
         const pz = ground.boundaryPushZ;
-        const pen = Math.min(ground.boundaryPenetration, 4.5);
+        const pen = Math.min(ground.boundaryPenetration * 0.35, 0.9);
         this.state.position.x += px * pen;
         this.state.position.z += pz * pen;
 
         const vInto = -(this.state.velocity.x * px + this.state.velocity.z * pz);
         if (vInto > 0) {
-          this.state.velocity.x += px * vInto * 1.08;
-          this.state.velocity.z += pz * vInto * 1.08;
+          this.state.velocity.x += px * vInto * 1.02;
+          this.state.velocity.z += pz * vInto * 1.02;
           forwardSpeed = this.state.velocity.x * newForwardX + this.state.velocity.z * newForwardZ;
           lateralSpeed = this.state.velocity.x * newRightX + this.state.velocity.z * newRightZ;
         }
@@ -904,14 +957,63 @@ export class VehiclePhysics {
       this.state.surface = ground.surface ?? 'asphalt';
       this.state.inTunnel = Boolean(ground.inTunnel);
 
-      const yAlpha = 1 - Math.exp(-32 * dt);
-      this.state.position.y = THREE.MathUtils.lerp(this.state.position.y, ground.height, yAlpha);
+      // Multi-point Wheel-Plane Grounding (Zero GC):
+      // - Cars (S15 / R35): 4 tire contact points (FL, FR, RL, RR) align tires flush to hills & cambers
+      // - Motorcycles (BMW S1000RR): 2 centerline wheel contacts (Front, Rear) with zero side-slope twist
+      const halfWB = phys.wheelbase * 0.5;
+      const cx = this.state.position.x;
+      const cz = this.state.position.z;
+      const centerH = ground.height;
 
-      const slopeFwd = -(ground.nx * newForwardX + ground.nz * newForwardZ) / Math.max(ground.ny, 0.25);
-      const slopeLat = -(ground.nx * newRightX + ground.nz * newRightZ) / Math.max(ground.ny, 0.25);
-      const targetRoadPitch = THREE.MathUtils.clamp(Math.atan(slopeFwd), -0.35, 0.35);
-      const targetRoadRoll = THREE.MathUtils.clamp(-Math.atan(slopeLat), -0.25, 0.25);
-      const slopeAlpha = 1 - Math.exp(-12 * dt);
+      let targetHeight = centerH;
+      let targetRoadPitch = 0;
+      let targetRoadRoll = 0;
+
+      if (this.isMotorcycle) {
+        const hFront = this.sampleSafeWheelHeight(cx + newForwardX * halfWB, cz + newForwardZ * halfWB, centerH);
+        const hRear = this.sampleSafeWheelHeight(cx - newForwardX * halfWB, cz - newForwardZ * halfWB, centerH);
+        targetHeight = (hFront + hRear) * 0.5;
+        targetRoadPitch = THREE.MathUtils.clamp(
+          Math.atan((hFront - hRear) / Math.max(phys.wheelbase, 0.5)),
+          -0.38,
+          0.38,
+        );
+        targetRoadRoll = 0;
+      } else {
+        const hw = this.halfTrackWidth;
+        const fx = cx + newForwardX * halfWB;
+        const fz = cz + newForwardZ * halfWB;
+        const rx = cx - newForwardX * halfWB;
+        const rz = cz - newForwardZ * halfWB;
+        const hFL = this.sampleSafeWheelHeight(fx - newRightX * hw, fz - newRightZ * hw, centerH);
+        const hFR = this.sampleSafeWheelHeight(fx + newRightX * hw, fz + newRightZ * hw, centerH);
+        const hRL = this.sampleSafeWheelHeight(rx - newRightX * hw, rz - newRightZ * hw, centerH);
+        const hRR = this.sampleSafeWheelHeight(rx + newRightX * hw, rz + newRightZ * hw, centerH);
+
+        const hFront = (hFL + hFR) * 0.5;
+        const hRear = (hRL + hRR) * 0.5;
+        const hLeft = (hFL + hRL) * 0.5;
+        const hRight = (hFR + hRR) * 0.5;
+
+        // Keep wheels flush on concave dips and prevent chassis belly clipping convex crests
+        targetHeight = Math.max((hFront + hRear) * 0.5, centerH - 0.06);
+        targetRoadPitch = THREE.MathUtils.clamp(
+          Math.atan((hFront - hRear) / Math.max(phys.wheelbase, 0.5)),
+          -0.38,
+          0.38,
+        );
+        // Positive +Z rotation lifts +X (right side) up (leans left) when right wheels sit higher!
+        targetRoadRoll = THREE.MathUtils.clamp(
+          Math.atan((hRight - hLeft) / Math.max(hw * 2, 0.5)),
+          -0.28,
+          0.28,
+        );
+      }
+
+      const isOnRoad = this.state.surface === 'asphalt';
+      const yAlpha = 1 - Math.exp(-(isOnRoad ? 24 : 18) * dt);
+      const slopeAlpha = 1 - Math.exp(-(isOnRoad ? 14 : 11) * dt);
+      this.state.position.y = THREE.MathUtils.lerp(this.state.position.y, targetHeight, yAlpha);
       this.state.roadPitchAngle = THREE.MathUtils.lerp(
         this.state.roadPitchAngle,
         targetRoadPitch,
@@ -970,6 +1072,12 @@ export class VehiclePhysics {
     const bodyDamp = 1 - Math.exp(-9 * dt);
     this.state.pitchAngle = THREE.MathUtils.lerp(this.state.pitchAngle, targetPitch, bodyDamp);
     this.state.rollAngle = THREE.MathUtils.lerp(this.state.rollAngle, targetRoll, bodyDamp);
+  }
+
+  private sampleSafeWheelHeight(wx: number, wz: number, centerH: number): number {
+    if (!this.groundSampler) return centerH;
+    const sample = this.groundSampler(wx, wz, centerH);
+    return Math.abs(sample.height - centerH) <= 2.2 ? sample.height : centerH;
   }
 
   private setGear(newGear: number, triggerShiftEvent: boolean): void {
