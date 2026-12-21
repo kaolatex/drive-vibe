@@ -60,6 +60,18 @@ export const gtrR35: VehicleConfig = {
     driftSlipFactor: 0.36,
     upshiftRpm: 6850,
     downshiftRpm: 2450,
+    driftProfile: {
+      rearGripFactor: 0.98,
+      slipPeakDeg: 9.5,
+      postPeakGripRatio: 0.83,
+      weightTransferFactor: 0.28,
+      powerOversteerFactor: 0.48,
+      handbrakeBite: 0.62,
+      counterSteerStrength: 0.48,
+      yawDamping: 3.85,
+      maxDriftAngleDeg: 44,
+      driftThresholdDeg: 11,
+    },
   },
   audio: {
     samples: {

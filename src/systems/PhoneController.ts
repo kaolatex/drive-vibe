@@ -19,6 +19,7 @@ export interface PhoneTelemetryPacket {
   maxRpm: number;
   gear: string;
   isDrifting: boolean;
+  driftAngle: number;
   vehicleName: string;
 }
 
@@ -95,6 +96,7 @@ function parseTelemetryPacket(raw: unknown): PhoneTelemetryPacket | null {
     maxRpm: clamp(typeof obj.maxRpm === 'number' ? obj.maxRpm : 8000, 1000, 25000),
     gear: typeof obj.gear === 'string' ? obj.gear.slice(0, 2) : '1',
     isDrifting: Boolean(obj.isDrifting),
+    driftAngle: clamp(typeof obj.driftAngle === 'number' ? obj.driftAngle : 0, -180, 180),
     vehicleName: typeof obj.vehicleName === 'string' ? obj.vehicleName.slice(0, 32) : '',
   };
 }
@@ -124,6 +126,7 @@ export class PhoneControllerHost {
     maxRpm: 8000,
     gear: '1',
     isDrifting: false,
+    driftAngle: 0,
     vehicleName: '',
   };
 
@@ -187,6 +190,7 @@ export class PhoneControllerHost {
     maxRpm: number,
     gear: string,
     isDrifting: boolean,
+    driftAngle: number,
     vehicleName: string,
   ): void {
     const conn = this.activeConn;
@@ -201,6 +205,7 @@ export class PhoneControllerHost {
     this.outgoingTelemetry.maxRpm = Math.round(maxRpm);
     this.outgoingTelemetry.gear = gear;
     this.outgoingTelemetry.isDrifting = isDrifting;
+    this.outgoingTelemetry.driftAngle = Math.round(driftAngle * 10) / 10;
     this.outgoingTelemetry.vehicleName = vehicleName;
 
     try {

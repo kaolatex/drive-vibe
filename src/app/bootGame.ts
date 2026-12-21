@@ -413,6 +413,7 @@ export function bootGame(): void {
     rpm: activeVehicle.config.physics.idleRpm,
     maxRpm: activeVehicle.config.physics.redlineRpm,
     isDrifting: false,
+    driftAngle: 0,
     isMuted: audioMuted,
     masterVolume,
     isPointerLocked: camera.isPointerLocked(),
@@ -522,6 +523,7 @@ export function bootGame(): void {
       hudTelemetry.rpm = phys.rpm;
       hudTelemetry.maxRpm = phys.maxRpm;
       hudTelemetry.isDrifting = phys.isDrifting;
+      hudTelemetry.driftAngle = phys.driftAngle;
       hudTelemetry.isMuted = audioMuted;
       hudTelemetry.masterVolume = masterVolume;
       hudTelemetry.isPointerLocked = camera.isPointerLocked();
@@ -547,6 +549,7 @@ export function bootGame(): void {
         phys.maxRpm,
         phys.gearDisplay,
         phys.isDrifting,
+        phys.driftAngle,
         activeVehicle.config.name,
       );
 
@@ -600,6 +603,8 @@ export function bootGame(): void {
           pos: { x: number; y: number; z: number };
           heading: number;
           speedKmh: number;
+          isDrifting: boolean;
+          driftAngle: number;
         };
       };
     }
@@ -654,6 +659,8 @@ export function bootGame(): void {
         },
         heading: Math.round(phys.heading * 1000) / 1000,
         speedKmh: Math.round(phys.speedKmh * 10) / 10,
+        isDrifting: phys.isDrifting,
+        driftAngle: Math.round(phys.driftAngle * 10) / 10,
       };
     },
   };

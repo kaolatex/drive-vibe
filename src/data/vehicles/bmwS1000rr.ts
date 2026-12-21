@@ -66,6 +66,18 @@ export const bmwS1000rr: VehicleConfig = {
     upshiftRpm: 13900,
     downshiftRpm: 5200,
     maxLeanAngleDeg: 36,
+    driftProfile: {
+      rearGripFactor: 1.06,
+      slipPeakDeg: 7.2,
+      postPeakGripRatio: 0.90,
+      weightTransferFactor: 0.16,
+      powerOversteerFactor: 0.20,
+      handbrakeBite: 0.34,
+      counterSteerStrength: 0.64,
+      yawDamping: 5.5,
+      maxDriftAngleDeg: 18,
+      driftThresholdDeg: 9,
+    },
   },
   audio: {
     samples: {

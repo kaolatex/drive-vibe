@@ -84,6 +84,7 @@ export interface HudTelemetry {
   rpm: number;
   maxRpm: number;
   isDrifting: boolean;
+  driftAngle: number;
   isMuted: boolean;
   masterVolume: number;
   isPointerLocked: boolean;

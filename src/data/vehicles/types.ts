@@ -50,6 +50,29 @@ export interface VehicleModelConfig {
   };
 }
 
+export interface VehicleDriftProfile {
+  /** Base rear-to-front lateral grip balance (< 1.0 = looser tail, > 1.0 = planted rear) */
+  rearGripFactor: number;
+  /** Tire slip angle in degrees where lateral Pacejka force reaches peak grip (typically 7° - 11°) */
+  slipPeakDeg: number;
+  /** Fraction of peak lateral grip retained on the post-peak drift plateau (0.65 - 0.92) */
+  postPeakGripRatio: number;
+  /** Longitudinal weight-transfer sensitivity on braking / lift-off / acceleration (0.15 - 0.45) */
+  weightTransferFactor: number;
+  /** Throttle friction-circle rear saturation factor for power-oversteer drifts (0.15 - 0.90) */
+  powerOversteerFactor: number;
+  /** Handbrake rear lateral grip breakaway bite (0.25 - 0.85) */
+  handbrakeBite: number;
+  /** Automatic counter-steer assist blending strength to stabilize 25°-55° slides (0.0 - 0.75) */
+  counterSteerStrength: number;
+  /** Rotational yaw rate damping preventing snap 360° spinouts */
+  yawDamping: number;
+  /** Soft maximum controllable drift angle in degrees before progressive restoring torque ramps up */
+  maxDriftAngleDeg: number;
+  /** Minimum drift angle in degrees (above ~18 km/h) to trigger `isDrifting` state */
+  driftThresholdDeg: number;
+}
+
 export interface VehiclePhysicsConfig {
   /** Vehicle curb mass in kilograms */
   mass: number;
@@ -89,6 +112,8 @@ export interface VehiclePhysicsConfig {
   downshiftRpm: number;
   /** Optional inward cornering lean angle in degrees for 2-wheel motorcycles (e.g., 34–40°) */
   maxLeanAngleDeg?: number;
+  /** Optional Pacejka tire, weight-transfer & counter-steer drift profile (falls back to drivetrain defaults if omitted) */
+  driftProfile?: VehicleDriftProfile;
 }
 
 export interface VehicleAudioSamples {
