@@ -614,6 +614,11 @@ export class BangsaenFrontageBuilder {
     mountInst('Frontage_ParkingLampHeads', lampHeadMat, lampHeadMatrices);
 
     const dispose = (): void => {
+      group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
       for (const t of textures) t.dispose();
       for (const m of materials) m.dispose();
       for (const g of geometries) g.dispose();

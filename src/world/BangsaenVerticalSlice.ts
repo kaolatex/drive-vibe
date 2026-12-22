@@ -730,6 +730,11 @@ export class BangsaenVerticalSlice {
 
     const dispose = (): void => {
       frontagePass?.dispose();
+      group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
       for (const t of textures) t.dispose();
       for (const m of materials) m.dispose();
       for (const g of geometries) g.dispose();

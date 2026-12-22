@@ -320,11 +320,12 @@ export class DriftEffects {
     paused: boolean,
   ): void {
     // Smoothly darken smoke tint during sunset/night so puffs never glow unnaturally bright
-    const tintBright = THREE.MathUtils.lerp(0.95, 0.44, THREE.MathUtils.clamp(nightFactor, 0, 1));
+    const nf = THREE.MathUtils.clamp(nightFactor, 0, 1);
+    const tintBright = THREE.MathUtils.lerp(0.95, 0.44, nf);
     this.smokeMat.uniforms.uAmbientTint.value.setRGB(
-      tintBright * (1 + nightFactor * 0.06),
+      tintBright * (1 + nf * 0.06),
       tintBright,
-      tintBright * (1.02 - nightFactor * 0.08),
+      tintBright * (1.02 - nf * 0.08),
     );
 
     // Detect vehicle switch & cache layout data once per vehicle
@@ -347,9 +348,13 @@ export class DriftEffects {
     this.hasLastVehPos = true;
 
     const clampedDt = dt > 0 ? Math.min(dt, 0.05) : 0;
+    // Keep active skidmarks intact when paused (e.g., opening Settings/Changelog mid-drift)
+    if (paused || clampedDt <= 0) {
+      return;
+    }
 
     // 1. Update existing smoke particles (always zero allocation)
-    if (!paused && clampedDt > 0 && this.activeSmokeCount > 0) {
+    if (this.activeSmokeCount > 0) {
       this.stepSmokeParticles(clampedDt);
     }
 
@@ -357,7 +362,7 @@ export class DriftEffects {
     const speedKmh = state.speedKmh;
     const absDriftDeg = Math.abs(state.driftAngle);
     const hbSliding = state.handbrake && speedKmh > 20;
-    const shouldEmit = !paused && clampedDt > 0 && ((state.isDrifting && speedKmh > 14) || hbSliding);
+    const shouldEmit = (state.isDrifting && speedKmh > 14) || hbSliding;
 
     if (!shouldEmit) {
       // Cleanly cut active skidmark ribbons when straight or stopped
@@ -441,9 +446,13 @@ export class DriftEffects {
 
         if (distSq > SKID_MAX_SEGMENT_LEN * SKID_MAX_SEGMENT_LEN) {
           // Break ribbon cleanly across unexpected large step
+          this.prevValid[w] = 0;
           this.prevPosX[w] = wx;
           this.prevPosY[w] = sy;
           this.prevPosZ[w] = wz;
+          this.prevRightX[w] = rightX;
+          this.prevRightY[w] = 0;
+          this.prevRightZ[w] = rightZ;
           this.prevAlpha[w] = 0;
         } else if (distSq >= SKID_MIN_SEGMENT_LEN * SKID_MIN_SEGMENT_LEN) {
           const invLen = 1 / Math.sqrt(distSq);
@@ -643,6 +652,7 @@ export class DriftEffects {
 
   private stepSmokeParticles(dt: number): void {
     const drag = Math.exp(-1.95 * dt);
+    const dragY = Math.exp(-0.65 * dt);
     let activeRemaining = 0;
 
     for (let i = 0; i < MAX_SMOKE_PARTICLES; i++) {
@@ -666,7 +676,7 @@ export class DriftEffects {
       // Air drag slows horizontal throw while warm tire smoke drifts gently upward
       const vx = this.pVelX[i] * drag;
       const vz = this.pVelZ[i] * drag;
-      const vy = this.pVelY[i] * Math.exp(-0.65 * dt) + 0.12 * dt;
+      const vy = this.pVelY[i] * dragY + 0.12 * dt;
       this.pVelX[i] = vx;
       this.pVelY[i] = vy;
       this.pVelZ[i] = vz;

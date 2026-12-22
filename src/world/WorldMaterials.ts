@@ -249,15 +249,18 @@ export function createWorldMaterialSet(
       dracoLoader.setDecoderPath(PBR_PATHS.dracoDecoderPath);
       activeDracoLoader = dracoLoader;
 
-      const gltfLoader = new GLTFLoader();
-      gltfLoader.setDRACOLoader(dracoLoader);
+      let gltf: { scene: THREE.Group };
+      try {
+        const gltfLoader = new GLTFLoader();
+        gltfLoader.setDRACOLoader(dracoLoader);
 
-      const gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
-        gltfLoader.parse(arrayBuffer, '', resolve, reject);
-      });
-
-      dracoLoader.dispose();
-      if (activeDracoLoader === dracoLoader) activeDracoLoader = null;
+        gltf = await new Promise<{ scene: THREE.Group }>((resolve, reject) => {
+          gltfLoader.parse(arrayBuffer, '', resolve, reject);
+        });
+      } finally {
+        dracoLoader.dispose();
+        if (activeDracoLoader === dracoLoader) activeDracoLoader = null;
+      }
 
       let sourceMat: THREE.MeshStandardMaterial | null = null;
       gltf.scene.traverse((obj) => {

@@ -355,12 +355,15 @@ export class VehiclePhysics {
     }
     this.prevPosition.copy(this.state.position);
     this.prevHeading = this.state.heading;
-    this.smoothedSurfaceGrip = 1.0;
-    this.smoothedRollingMult = 1.0;
+    this.smoothedSurfaceGrip =
+      this.state.surface === 'grass' ? 0.8 : this.state.surface === 'gravel' ? 0.86 : 1.0;
+    this.smoothedRollingMult =
+      this.state.surface === 'grass' ? 1.55 : this.state.surface === 'gravel' ? 1.3 : 1.0;
     this.smoothedSteerInput = 0;
     this.smoothedLonG = 0;
     this.smoothedHandbrake = 0;
     this.rearDriveSlipRatio = 0;
+    this.revLimiterPhase = 0;
     this.shiftCutTimer = 0;
     this.shiftCooldown = 0;
     this.pendingGearChanged = false;
@@ -369,6 +372,7 @@ export class VehiclePhysics {
   }
 
   public step(input: Readonly<InputState>, dt: number): void {
+    if (dt <= 0) return;
     // Latch pre-step pose for smooth fixed-timestep render interpolation (60/120 Hz zero jitter)
     this.prevPosition.copy(this.state.position);
     this.prevHeading = this.state.heading;
@@ -730,7 +734,8 @@ export class VehiclePhysics {
       // Front AWD traction vectoring (R35 ATTESA front pull helps claw nose straight under throttle)
       const frontTorqueShare =
         phys.driveType === 'AWD' ? 0.36 : phys.driveType === 'FWD' ? 1.0 : 0.0;
-      const frontDrivePullForce = Math.max(0, rawDriveForce) * frontTorqueShare;
+      const clampedDriveForce = Math.min(Math.max(0, rawDriveForce), maxLongitudinalTraction);
+      const frontDrivePullForce = clampedDriveForce * frontTorqueShare;
 
       // Kinematic target for low-speed transition zone (2.0 -> 6.2 m/s)
       const kinStability = 1 / (1 + (absSpeed * absSpeed) / 1150);
@@ -893,18 +898,22 @@ export class VehiclePhysics {
         this.state.position.y,
       );
 
-      // Invisible Boundary Collider: keep vehicle safely inside road/meadow corridor
+      // Invisible Boundary Collider: keep vehicle bodywork safely inside bridge/tunnel/cliff guardrails
+      const effMaxLateral =
+        ground.maxSafeLateral !== undefined
+          ? Math.max(0.5, ground.maxSafeLateral - this.config.model.dimensions.width * 0.45)
+          : undefined;
       if (
-        ground.maxSafeLateral !== undefined &&
+        effMaxLateral !== undefined &&
         ground.signedLateral !== undefined &&
         ground.roadX !== undefined &&
         ground.roadZ !== undefined &&
         ground.roadRx !== undefined &&
         ground.roadRz !== undefined &&
-        Math.abs(ground.signedLateral) > ground.maxSafeLateral
+        Math.abs(ground.signedLateral) > effMaxLateral
       ) {
         const clampedLat =
-          Math.sign(ground.signedLateral) * ground.maxSafeLateral;
+          Math.sign(ground.signedLateral) * effMaxLateral;
         this.state.position.x = ground.roadX + ground.roadRx * clampedLat;
         this.state.position.z = ground.roadZ + ground.roadRz * clampedLat;
 

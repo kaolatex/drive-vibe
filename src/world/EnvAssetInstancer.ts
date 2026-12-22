@@ -43,7 +43,12 @@ export async function loadNormalizedGlbParts(
     gltf.scene.updateMatrixWorld(true);
 
     const bounds = new THREE.Box3().setFromObject(gltf.scene);
-    if (bounds.isEmpty()) return null;
+    if (bounds.isEmpty()) {
+      gltf.scene.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) obj.geometry.dispose();
+      });
+      return null;
+    }
 
     const size = new THREE.Vector3();
     const center = new THREE.Vector3();
@@ -68,6 +73,8 @@ export async function loadNormalizedGlbParts(
       .multiply(new THREE.Matrix4().makeTranslation(offsetX, offsetY, offsetZ));
 
     const parts: NormalizedGlbPart[] = [];
+    const matCache = new Map<THREE.Material, THREE.Material>();
+    const replacedBasicMats = new Set<THREE.Material>();
 
     gltf.scene.traverse((obj) => {
       if (!(obj instanceof THREE.Mesh)) return;
@@ -78,10 +85,26 @@ export async function loadNormalizedGlbParts(
       bakedGeo.computeBoundingSphere();
 
       const rawMat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-      const mat = upgradeToLitMaterial(rawMat);
+      let mat = matCache.get(rawMat);
+      if (!mat) {
+        mat = upgradeToLitMaterial(rawMat);
+        matCache.set(rawMat, mat);
+        if (mat !== rawMat) replacedBasicMats.add(rawMat);
+      }
+
+      if (Array.isArray(obj.material)) {
+        for (let i = 1; i < obj.material.length; i++) {
+          const extra = obj.material[i];
+          if (extra && extra !== rawMat) extra.dispose();
+        }
+      }
 
       parts.push({ geometry: bakedGeo, material: mat });
     });
+
+    for (const oldMat of replacedBasicMats) {
+      oldMat.dispose();
+    }
 
     // Dispose original parsed scene geometries (textures are now owned by upgraded materials)
     gltf.scene.traverse((obj) => {
@@ -102,7 +125,7 @@ export async function loadNormalizedGlbParts(
  */
 function upgradeToLitMaterial(mat: THREE.Material): THREE.Material {
   if (mat instanceof THREE.MeshBasicMaterial) {
-    const lit = new THREE.MeshStandardMaterial({
+    return new THREE.MeshStandardMaterial({
       color: mat.color.clone(),
       map: mat.map,
       transparent: mat.transparent,
@@ -112,8 +135,6 @@ function upgradeToLitMaterial(mat: THREE.Material): THREE.Material {
       roughness: 0.82,
       metalness: 0.04,
     });
-    mat.dispose();
-    return lit;
   }
   if (mat instanceof THREE.MeshStandardMaterial) {
     // Keep commercial buildings & props matte enough to avoid glare under Golden Hour sun

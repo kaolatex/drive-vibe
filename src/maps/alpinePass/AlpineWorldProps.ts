@@ -1418,14 +1418,13 @@ export function buildAlpineWorldProps(
       }
 
       // Boost warm sodium-amber tunnel illumination dynamically during sunset/twilight
+      // Keep lights visible and modulate intensity to 0 when far away to avoid NUM_POINT_LIGHTS shader recompile stalls on iPad!
       const lightBoost = 1.0 + nightGlowFactor * 0.55;
       mats.tunnelLightMat.emissiveIntensity = 3.2 * lightBoost;
       for (let i = 0; i < tunnelPointLights.length; i++) {
         const pl = tunnelPointLights[i];
-        pl.visible = lightsNear;
-        if (lightsNear) {
-          pl.intensity = 38 * lightBoost;
-        }
+        pl.visible = true;
+        pl.intensity = lightsNear ? 38 * lightBoost : 0;
       }
     },
     dispose: () => {
@@ -1433,9 +1432,13 @@ export function buildAlpineWorldProps(
         parentDisposeLight(pl);
       }
       const mirrorTex = (water.material as THREE.ShaderMaterial).uniforms?.mirrorSampler?.value as
-        | THREE.Texture
+        | (THREE.Texture & { renderTarget?: THREE.WebGLRenderTarget })
         | undefined;
-      mirrorTex?.dispose();
+      if (mirrorTex?.renderTarget) {
+        mirrorTex.renderTarget.dispose();
+      } else {
+        mirrorTex?.dispose();
+      }
       for (const d of disposables) {
         d.dispose();
       }

@@ -57,6 +57,7 @@ export class Vehicle {
   private readonly headlightTarget: THREE.Object3D;
   private smoothedLeanAngle = 0;
   private disposed = false;
+  private fetchAbortController: AbortController | null = null;
 
   // Reusable objects for zero-allocation per-frame camera/audio updates
   private readonly renderPosition = new THREE.Vector3();
@@ -167,6 +168,8 @@ export class Vehicle {
     const synced = this.physics.getState();
     this.renderPosition.copy(synced.position);
     this.renderHeading = heading;
+    this.smoothedLeanAngle = 0;
+    this.smoothedHeadlightBeam = 0;
     this.root.position.copy(this.renderPosition);
     this.root.rotation.set(0, heading, 0);
   }
@@ -227,14 +230,11 @@ export class Vehicle {
     const maxLeanDeg = this.config.physics.maxLeanAngleDeg;
     if (maxLeanDeg && maxLeanDeg > 0) {
       const maxLeanRad = THREE.MathUtils.degToRad(maxLeanDeg);
-      const speedFactor = THREE.MathUtils.clamp((state.speedKmh - 4) / 68, 0, 1);
-      const steerNorm = THREE.MathUtils.clamp(
-        state.steerAngle / Math.max(THREE.MathUtils.degToRad(this.config.physics.maxSteerAngleDeg), 0.1),
-        -1,
-        1,
-      );
-      // Positive steerAngle turns left (+heading) -> lean left (+Z roll when facing -Z)
-      const targetLean = steerNorm * speedFactor * maxLeanRad;
+      // Drive lean angle from centripetal acceleration so high-speed sweepers reach full lean naturally
+      const targetLean =
+        state.speedKmh > 4
+          ? THREE.MathUtils.clamp(Math.atan((state.yawRate * state.forwardSpeed) / 9.81), -maxLeanRad, maxLeanRad)
+          : 0;
       const leanAlpha = 1 - Math.exp(-8.5 * dt);
       this.smoothedLeanAngle = THREE.MathUtils.lerp(this.smoothedLeanAngle, targetLean, leanAlpha);
       this.bodyGroup.rotation.set(
@@ -313,6 +313,8 @@ export class Vehicle {
 
   public dispose(): void {
     this.disposed = true;
+    this.fetchAbortController?.abort();
+    this.fetchAbortController = null;
     this.contactShadowMesh.geometry.dispose();
     if (this.contactShadowMesh.material instanceof THREE.Material) {
       this.contactShadowMesh.material.dispose();
@@ -325,9 +327,11 @@ export class Vehicle {
 
   private async loadExternalModel(): Promise<void> {
     const { path, scale, rotationY, offsetY = 0 } = this.config.model;
+    const abortController = new AbortController();
+    this.fetchAbortController = abortController;
 
     try {
-      const response = await fetch(path);
+      const response = await fetch(path, { signal: abortController.signal });
       if (!response.ok) {
         this.setPlaceholderActive();
         return;
@@ -368,7 +372,7 @@ export class Vehicle {
       modelRoot.rotation.y = rotationY;
       modelRoot.position.y = offsetY;
 
-      const upgradedCache = new Map<THREE.Material, THREE.Material>();
+      const upgradedCache = new Map<string, THREE.Material>();
       const replacedStandardMats = new Set<THREE.Material>();
 
       modelRoot.traverse((child) => {
@@ -378,26 +382,30 @@ export class Vehicle {
 
         const meshNameLower = child.name.toLowerCase();
         const upgradeMat = (mat: THREE.Material): THREE.Material => {
-          const cached = upgradedCache.get(mat);
-          if (cached) return cached;
           if (!(mat instanceof THREE.MeshStandardMaterial)) return mat;
 
-          const nameLower = `${mat.name.toLowerCase()} ${meshNameLower}`;
+          const nameLower = mat.name ? mat.name.toLowerCase() : meshNameLower;
           const isGlass =
             (mat.transparent && mat.opacity < 0.92) ||
-            /glass|window|windshield|windscreen|visor|cockpit_glass/.test(nameLower);
-          const isWheelOrRubber = /tire|tyre|rubber|wheel|brake|caliper|disc|rim|exhaust|carbon|grille|plastic|interior/.test(
+            /\b(glass|window|windshield|windscreen|visor|cockpit_glass)\b/.test(nameLower);
+          const isWheelOrRubber = /\b(tire|tyre|rubber|wheel|brake|caliper|disc|rim|exhaust|carbon|grille|plastic|interior)\b/.test(
             nameLower,
           );
-          const isLight = /light|lamp|led|drl|turn|signal|head|tail/.test(nameLower);
+          const isLight = /\b(head|tail|brake|fog)?lights?\b|\blamp\b|\bled\b|\bdrl\b|\bturn_?signal\b/.test(
+            nameLower,
+          );
+          const category = isLight ? 'light' : isGlass ? 'glass' : !isWheelOrRubber && mat.roughness < 0.55 ? 'paint' : 'matte';
+          const cacheKey = `${mat.uuid}:${category}`;
+          const cached = upgradedCache.get(cacheKey);
+          if (cached) return cached;
 
-          if (isLight) {
+          if (category === 'light') {
             mat.envMapIntensity = 0.85;
-            upgradedCache.set(mat, mat);
+            upgradedCache.set(cacheKey, mat);
             return mat;
           }
 
-          if (isGlass) {
+          if (category === 'glass') {
             const physGlass = cloneToPhysicalMaterial(mat, {
               clearcoat: 1.0,
               clearcoatRoughness: 0.04,
@@ -409,12 +417,12 @@ export class Vehicle {
             physGlass.color.multiplyScalar(0.32);
             physGlass.transparent = true;
             physGlass.opacity = Math.max(mat.opacity, 0.72);
-            upgradedCache.set(mat, physGlass);
+            upgradedCache.set(cacheKey, physGlass);
             replacedStandardMats.add(mat);
             return physGlass;
           }
 
-          if (!isWheelOrRubber && mat.roughness < 0.55) {
+          if (category === 'paint') {
             // Automotive Clearcoat Paint: glossy sky/mountain reflections without HDR roof fireball blowouts!
             const physPaint = cloneToPhysicalMaterial(mat, {
               clearcoat: 0.92,
@@ -423,14 +431,14 @@ export class Vehicle {
               metalness: Math.min(Math.max(mat.metalness, 0.14), 0.72),
               envMapIntensity: 0.84,
             });
-            upgradedCache.set(mat, physPaint);
+            upgradedCache.set(cacheKey, physPaint);
             replacedStandardMats.add(mat);
             return physPaint;
           }
 
           // Matte rubber, tires, trim & interior plastics stay grounded
           mat.envMapIntensity = mat.roughness < 0.45 ? 0.72 : 0.42;
-          upgradedCache.set(mat, mat);
+          upgradedCache.set(cacheKey, mat);
           return mat;
         };
 
@@ -441,8 +449,17 @@ export class Vehicle {
         }
       });
 
-      for (const oldMat of replacedStandardMats) {
-        oldMat.dispose();
+      if (replacedStandardMats.size > 0) {
+        const stillUsed = new Set<THREE.Material>();
+        modelRoot.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) stillUsed.add(m);
+          }
+        });
+        for (const oldMat of replacedStandardMats) {
+          if (!stillUsed.has(oldMat)) oldMat.dispose();
+        }
       }
 
       this.clearCurrentVisual();
@@ -775,6 +792,12 @@ function cloneToPhysicalMaterial(
     transparent: src.transparent,
     opacity: src.opacity,
     alphaTest: src.alphaTest,
+    alphaHash: src.alphaHash,
+    depthWrite: src.depthWrite,
+    depthTest: src.depthTest,
+    blending: src.blending,
+    toneMapped: src.toneMapped,
+    envMap: src.envMap,
     side: src.side,
     vertexColors: src.vertexColors,
     flatShading: src.flatShading,

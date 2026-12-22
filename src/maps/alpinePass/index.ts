@@ -249,8 +249,13 @@ export function buildAlpinePassWorld(
     // Cliff guardrail on outer edge of elevated Scenic Pull-off (`Summit Panorama Overlook`)
     if (pullHit && pullHit.pullOff.hasCliffGuardrail) {
       const po = pullHit.pullOff;
+      const uAlong = THREE.MathUtils.clamp(
+        ((x - po.x) * po.tx + (z - po.z) * po.tz) / Math.max(po.halfLength, 1e-3),
+        -1,
+        1,
+      );
       const outCoord = (x - po.x) * po.ox + (z - po.z) * po.oz;
-      const maxOut = po.depth * 0.46;
+      const maxOut = po.depth * (0.5 - Math.pow(Math.abs(uAlong), 2.4) * 0.45) - 0.35;
       if (outCoord > maxOut) {
         boundaryPushX = -po.ox;
         boundaryPushZ = -po.oz;
@@ -263,19 +268,21 @@ export function buildAlpinePassWorld(
       const jFlare = (1.0 - clamp01(s.junctionClearance / 22.0)) * (halfRoad * 0.75);
       const asphaltHalfW = halfRoad + 0.65 + jFlare;
 
-      // Determine whether a hard cliffside guardrail exists on the vehicle's side of a hairpin climb
+      // Enforce hard cliffside guardrail on all zones where visual guardrails are placed (road side only)
       let cliffRailLimit: number | undefined;
       if (
-        s.zone === 'hairpins' &&
         !s.isTunnel &&
+        !s.isBridge &&
         s.junctionClearance >= 21.0 &&
-        !pullHit
+        !pullHit &&
+        hit.distXZ <= asphaltHalfW + 1.5
       ) {
         const sideSign = hit.signedLateral >= 0 ? 1 : -1;
         const checkX = s.x + s.rx * (halfRoad + 9.5) * sideSign;
         const checkZ = s.z + s.rz * (halfRoad + 9.5) * sideSign;
         const cliffDrop = s.y - layout.sampleTerrainHeight(checkX, checkZ);
         const isOuterHairpin =
+          s.zone === 'hairpins' &&
           Math.abs(s.curvature) > ALPINE_VALLEY_CONFIG.guardrailCurvatureThreshold &&
           Math.sign(s.curvature) === sideSign;
         if (cliffDrop > 4.2 || isOuterHairpin) {
@@ -446,14 +453,20 @@ export function buildAlpinePassWorld(
       activeSunColorHex = sunStateScratch.sunColor;
       activeNightGlow = sunStateScratch.nightGlow;
       mats.syncSunLighting(activeSunDir, activeSunColorHex);
-      (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms.uSunDir.value.copy(activeSunDir);
+      const cu = (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms;
+      cu.uSunDir.value.copy(activeSunDir);
+      cu.uSunColor.value.setHex(activeSunColorHex);
+      cu.uTwilightFactor.value = sunStateScratch.twilightFactor;
     },
     syncDynamicAtmosphere: (sunDir, sunColorHex, nightGlowFactor) => {
       activeSunDir.copy(sunDir).normalize();
       activeSunColorHex = sunColorHex;
       activeNightGlow = nightGlowFactor;
       mats.syncSunLighting(activeSunDir, activeSunColorHex);
-      (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms.uSunDir.value.copy(activeSunDir);
+      const cu = (cloudDome.mesh.material as THREE.ShaderMaterial).uniforms;
+      cu.uSunDir.value.copy(activeSunDir);
+      cu.uSunColor.value.setHex(activeSunColorHex);
+      cu.uTwilightFactor.value = clamp01((nightGlowFactor - 0.55) / 0.45) * 0.72;
     },
     update: (dt: number, cameraPos?: THREE.Vector3) => {
       elapsedSec += dt;

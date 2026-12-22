@@ -73,7 +73,11 @@ export function mountBangsaenRoundaboutLandmark(
         return;
       }
       const arrayBuffer = await response.arrayBuffer();
-      if (disposed || arrayBuffer.byteLength < 12) return;
+      if (disposed) return;
+      if (arrayBuffer.byteLength < 12) {
+        mountFallback();
+        return;
+      }
 
       const loader = new GLTFLoader();
       const gltf = await loader.parseAsync(arrayBuffer, '');

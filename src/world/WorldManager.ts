@@ -30,6 +30,7 @@ export class WorldManager {
   private activeKind: ActiveWorldKind = 'none';
   private status: WorldLoadStatus = 'fallback-grid';
   private disposed = false;
+  private loadToken = 0;
 
   constructor(scene: Scene) {
     this.scene = scene;
@@ -61,6 +62,7 @@ export class WorldManager {
   /** Builds and mounts the Swiss Alpine Pass 3-Layer Depth world synchronously. */
   public loadAlpinePass(): AlpineLobbyPoses | null {
     if (this.disposed) return null;
+    this.loadToken += 1;
     this.status = 'loading';
     this.clearWorld();
 
@@ -94,10 +96,12 @@ export class WorldManager {
    */
   public async loadOsmMap(url = DEFAULT_MAP_PATH): Promise<OsmSpawnPoint | null> {
     if (this.disposed) return null;
+    const token = ++this.loadToken;
     this.status = 'loading';
 
     try {
       const response = await fetch(url);
+      if (this.disposed || token !== this.loadToken) return null;
       if (!response.ok) {
         this.status = 'fallback-grid';
         return null;
@@ -111,7 +115,8 @@ export class WorldManager {
       }
 
       const mapData = (await response.json()) as OsmMapData;
-      if (this.disposed || !mapData || !Array.isArray(mapData.roads)) {
+      if (this.disposed || token !== this.loadToken) return null;
+      if (!mapData || !Array.isArray(mapData.roads)) {
         this.status = 'fallback-grid';
         return null;
       }
@@ -119,7 +124,7 @@ export class WorldManager {
       const maxAnisotropy = this.scene.renderer.capabilities.getMaxAnisotropy();
       const built = OsmMapBuilder.build(mapData, maxAnisotropy, this.scene.getLightingPreset());
 
-      if (this.disposed) {
+      if (this.disposed || token !== this.loadToken) {
         built.dispose();
         return null;
       }
@@ -135,12 +140,15 @@ export class WorldManager {
 
       return built.spawn;
     } catch {
-      this.status = 'fallback-grid';
+      if (!this.disposed && token === this.loadToken) {
+        this.status = 'fallback-grid';
+      }
       return null;
     }
   }
 
   public clearWorld(): void {
+    this.loadToken += 1;
     if (this.activeOsmWorld) {
       this.scene.remove(this.activeOsmWorld.group);
       this.activeOsmWorld.dispose();
@@ -179,6 +187,7 @@ export class WorldManager {
 
   public dispose(): void {
     this.disposed = true;
+    this.loadToken += 1;
     this.clearWorld();
   }
 }

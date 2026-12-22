@@ -208,10 +208,15 @@ export class OsmMapBuilder {
       void loadNormalizedGlbParts(glbUrl, normalizeMode, keepOriginXZ).then((parts) => {
         if (!parts) return;
         if (disposed) {
+          const textures = new Set<THREE.Texture>();
           for (const p of parts) {
             p.geometry.dispose();
+            for (const val of Object.values(p.material)) {
+              if (val instanceof THREE.Texture) textures.add(val);
+            }
             p.material.dispose();
           }
+          for (const tex of textures) tex.dispose();
           return;
         }
 
@@ -337,6 +342,11 @@ export class OsmMapBuilder {
         instGroup.dispose();
       }
       managedInstancedGroups.clear();
+      group.traverse((obj) => {
+        if (obj instanceof THREE.InstancedMesh) {
+          obj.dispose();
+        }
+      });
       lampEmissiveMaterials.length = 0;
       for (const geo of geometries) geo.dispose();
       matSet.dispose();

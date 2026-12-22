@@ -1400,6 +1400,8 @@ export function buildAlpineValleyLayout(): BuiltValleyLayout {
     const roadEdgeZ = p.z - p.oz * (p.depth * 0.5);
     const segAlong = 10;
 
+    const flipWinding = p.ox * p.tz - p.oz * p.tx < 0;
+
     for (let i = 0; i <= segAlong; i++) {
       const u = (i / segAlong) * 2 - 1; // [-1, 1]
       const taper = 1.0 - Math.pow(Math.abs(u), 2.4) * 0.45;
@@ -1429,8 +1431,13 @@ export function buildAlpineValleyLayout(): BuiltValleyLayout {
       if (i < segAlong) {
         const b = base + i * 3;
         const nb = base + (i + 1) * 3;
-        gravelIdx.push(b, b + 1, nb, b + 1, nb + 1, nb);
-        gravelIdx.push(b + 1, b + 2, nb + 1, b + 2, nb + 2, nb + 1);
+        if (flipWinding) {
+          gravelIdx.push(b, nb, b + 1, b + 1, nb, nb + 1);
+          gravelIdx.push(b + 1, nb + 1, b + 2, b + 2, nb + 1, nb + 2);
+        } else {
+          gravelIdx.push(b, b + 1, nb, b + 1, nb + 1, nb);
+          gravelIdx.push(b + 1, b + 2, nb + 1, b + 2, nb + 2, nb + 1);
+        }
       }
     }
   }
