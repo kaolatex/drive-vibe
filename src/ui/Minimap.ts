@@ -121,10 +121,10 @@ export class Minimap {
     this.modalBackdrop.className = 'minimap-modal-backdrop';
     this.modalBackdrop.hidden = true;
     this.modalBackdrop.innerHTML = `
-      <div class="minimap-modal" role="dialog" aria-label="Bangsaen interactive map">
+      <div class="minimap-modal" role="dialog" aria-label="Interactive map">
         <div class="minimap-modal-header">
           <div class="minimap-modal-title-group">
-            <span class="minimap-modal-title" data-map="title">BANGSAEN MAP</span>
+            <span class="minimap-modal-title" data-map="title">INTERACTIVE MAP</span>
             <span class="minimap-modal-hint" data-map="hover">CLICK ANY ROAD TO TELEPORT</span>
           </div>
           <button type="button" class="hud-action-btn minimap-close-btn" data-map="close">
@@ -199,6 +199,8 @@ export class Minimap {
   public setMapData(data: OsmMapData): void {
     this.mapData = data;
     this.modalTitleEl.textContent = data.meta.name.toUpperCase();
+    const modalEl = this.modalBackdrop.querySelector('.minimap-modal');
+    modalEl?.setAttribute('aria-label', `${data.meta.name} interactive map`);
     this.buildStaticCache(data);
     this.compactDirty = true;
     this.expandedDirty = true;
@@ -246,7 +248,11 @@ export class Minimap {
     this.fullCanvas.removeEventListener('pointermove', this.handleFullPointerMove);
     this.fullCanvas.removeEventListener('pointerleave', this.handleFullPointerLeave);
     this.fullCanvas.removeEventListener('click', this.handleFullClick);
-    this.cacheCanvas = null;
+    if (this.cacheCanvas) {
+      this.cacheCanvas.width = 0;
+      this.cacheCanvas.height = 0;
+      this.cacheCanvas = null;
+    }
     this.mapData = null;
     this.compactRoot.remove();
     this.modalBackdrop.remove();
@@ -422,6 +428,10 @@ export class Minimap {
       ctx.restore();
     }
 
+    if (this.cacheCanvas) {
+      this.cacheCanvas.width = 0;
+      this.cacheCanvas.height = 0;
+    }
     this.cacheCanvas = canvas;
   }
 
@@ -441,9 +451,24 @@ export class Minimap {
       const focusCacheX = (focus.x - this.cacheOriginX) * this.cachePixelsPerMeter;
       const focusCacheY = (focus.z - this.cacheOriginZ) * this.cachePixelsPerMeter;
 
-      const sx = focusCacheX - srcSize * 0.5;
-      const sy = focusCacheY - srcSize * 0.5;
-      ctx.drawImage(this.cacheCanvas, sx, sy, srcSize, srcSize, 0, 0, size, size);
+      const rawSx = focusCacheX - srcSize * 0.5;
+      const rawSy = focusCacheY - srcSize * 0.5;
+      const cacheW = this.cacheCanvas.width;
+      const cacheH = this.cacheCanvas.height;
+
+      const sx = Math.max(0, rawSx);
+      const sy = Math.max(0, rawSy);
+      const ex = Math.min(cacheW, rawSx + srcSize);
+      const ey = Math.min(cacheH, rawSy + srcSize);
+      const sw = ex - sx;
+      const sh = ey - sy;
+
+      if (sw > 0 && sh > 0 && srcSize > 0) {
+        const scale = size / srcSize;
+        const dx = (sx - rawSx) * scale;
+        const dy = (sy - rawSy) * scale;
+        ctx.drawImage(this.cacheCanvas, sx, sy, sw, sh, dx, dy, sw * scale, sh * scale);
+      }
     } else {
       // Fallback monochrome radar grid when no OSM map is loaded
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';

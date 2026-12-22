@@ -184,6 +184,7 @@ export class TouchPadController<TKey extends string> {
   }
 
   private readonly handleButtonDown = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     const btn = event.currentTarget;
     if (!(btn instanceof HTMLButtonElement)) return;
     const key = this.boundButtons.get(btn);
@@ -201,6 +202,7 @@ export class TouchPadController<TKey extends string> {
   };
 
   private readonly handleSlidingDown = (event: PointerEvent): void => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
     const btn = event.currentTarget;
     if (!(btn instanceof HTMLButtonElement)) return;
     const key = this.boundButtons.get(btn);

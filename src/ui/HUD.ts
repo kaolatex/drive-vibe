@@ -1327,7 +1327,7 @@ export class HUD {
               dark: '#0b0d10',
               light: '#ffffff',
             },
-          });
+          }).catch(() => {});
         }
       }
     }
@@ -1729,7 +1729,24 @@ export class HUD {
   };
 
   private readonly handleSettingsKeydown = (event: KeyboardEvent): void => {
-    if (!this.settingsOpen) return;
+    if (
+      !this.settingsOpen ||
+      this.changelogOpen ||
+      event.repeat ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      target instanceof HTMLSelectElement
+    ) {
+      return;
+    }
     const order: readonly SettingsTab[] = ['display', 'audio', 'controls', 'session'];
     const idx = order.indexOf(this.activeSettingsTab);
     if (event.key === 'q' || event.key === 'Q' || event.key === '[') {

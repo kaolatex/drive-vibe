@@ -45,7 +45,7 @@ export const ZERO_PHONE_CONTROL: Readonly<PhoneControlPacket> = {
 };
 
 function clamp(v: number, min: number, max: number): number {
-  if (!Number.isFinite(v)) return 0;
+  if (!Number.isFinite(v)) return min <= 0 && max >= 0 ? 0 : min;
   return v < min ? min : v > max ? max : v;
 }
 
@@ -267,9 +267,9 @@ export class PhoneControllerHost {
 
       conn.on('data', (raw) => {
         if (this.activeConn !== conn || this.disposed) return;
-        this.lastPacketAt = performance.now();
         const packet = parseControlPacket(raw);
         if (packet) {
+          this.lastPacketAt = performance.now();
           this.callbacks.onInput?.(packet);
         }
       });
@@ -290,13 +290,20 @@ export class PhoneControllerHost {
 
     peer.on('disconnected', () => {
       if (this.peer !== peer || this.disposed) return;
-      if (!peer.destroyed) {
+      if (this.retryCount >= 4) {
+        this.stop();
+        this.setStatus('DISCONNECTED', 'SIGNALING DISCONNECTED');
+        return;
+      }
+      this.retryCount++;
+      window.setTimeout(() => {
+        if (this.peer !== peer || this.disposed || peer.destroyed || !peer.disconnected) return;
         try {
           peer.reconnect();
         } catch {
           // Ignore reconnect failure
         }
-      }
+      }, 600 * this.retryCount);
     });
 
     peer.on('error', (err) => {
@@ -316,7 +323,18 @@ export class PhoneControllerHost {
         return;
       }
 
+      const fatal =
+        errType === 'unavailable-id' ||
+        errType === 'network' ||
+        errType === 'server-error' ||
+        errType === 'ssl-unavailable' ||
+        errType === 'browser-incompatible';
       this.emitZeroInput();
+      if (fatal) {
+        this.stop();
+        this.setStatus('DISCONNECTED', errType ? `ERROR: ${errType.toUpperCase()}` : 'CONNECTION ERROR');
+        return;
+      }
       if (!this.activeConn) {
         this.setStatus('WAITING', errType ? `SIGNALING: ${errType.toUpperCase()}` : 'RECONNECTING');
       }
@@ -413,20 +431,27 @@ export class PhoneControllerClient {
 
       conn.on('close', () => {
         if (this.conn !== conn) return;
-        this.conn = null;
+        this.disconnect();
         this.setStatus('DISCONNECTED', 'PC HOST DISCONNECTED');
       });
 
       conn.on('error', () => {
         if (this.conn !== conn) return;
-        this.conn = null;
+        this.disconnect();
         this.setStatus('DISCONNECTED', 'CONNECTION LOST');
       });
+    });
+
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || this.disposed) return;
+      this.disconnect();
+      this.setStatus('DISCONNECTED', 'SIGNALING DISCONNECTED');
     });
 
     peer.on('error', (err) => {
       if (this.peer !== peer || this.disposed) return;
       const errType = (err as { type?: string })?.type ?? '';
+      this.disconnect();
       if (errType === 'peer-unavailable') {
         this.setStatus('DISCONNECTED', `ไม่พบห้อง ${clean} — ตรวจสอบว่าเปิด Phone Host บน PC แล้ว`);
       } else {

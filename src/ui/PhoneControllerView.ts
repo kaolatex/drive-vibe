@@ -333,8 +333,18 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
 
     if (status === 'CONNECTED') {
       showNotice(null);
-    } else if (message) {
-      showNotice(message, status === 'DISCONNECTED');
+    } else {
+      if (status === 'DISCONNECTED') {
+        speedEl.textContent = '0';
+        gearEl.textContent = 'N';
+        rpmEl.textContent = '0';
+        rpmFillEl.style.transform = 'scaleX(0)';
+        driftEl.classList.remove('is-active');
+        vehicleTagEl.textContent = 'READY';
+      }
+      if (message) {
+        showNotice(message, status === 'DISCONNECTED');
+      }
     }
   };
 
@@ -467,7 +477,9 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     panelGyroEl.hidden = !isGyro;
 
     if (isGyro) {
+      touchSteerPointerId = null;
       touchSliderSteer = 0;
+      sliderTrackEl.classList.remove('is-dragging');
       padController.releaseAll();
 
       if (isInsecureHttpContext()) {
@@ -533,6 +545,8 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   };
 
   const handleSliderDown = (e: PointerEvent): void => {
+    if (touchSteerPointerId !== null) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     touchSteerPointerId = e.pointerId;
     try {
@@ -561,6 +575,7 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   const releaseAllControls = (): void => {
     touchSteerPointerId = null;
     touchSliderSteer = 0;
+    gyroSteer = 0;
     sliderTrackEl.classList.remove('is-dragging');
     padController.releaseAll();
     syncControlVisualsAndSend(true);
@@ -589,6 +604,12 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     }
   };
 
+  const handleModeTouchClick = (): void => setSteeringMode('touch');
+  const handleModeGyroClick = (): void => setSteeringMode('gyro');
+  const handleGyroPermBtnClick = (): void => {
+    void handleGyroPermClick();
+  };
+
   const preventContext = (e: Event): void => e.preventDefault();
   const handleVisibilityChange = (): void => {
     if (document.hidden) {
@@ -600,9 +621,9 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   connectBtnEl.addEventListener('click', handleConnectClick);
   roomInputEl.addEventListener('input', handleRoomInput);
   roomInputEl.addEventListener('keydown', handleRoomKeyDown);
-  modeTouchBtn.addEventListener('click', () => setSteeringMode('touch'));
-  modeGyroBtn.addEventListener('click', () => setSteeringMode('gyro'));
-  gyroPermBtn.addEventListener('click', () => void handleGyroPermClick());
+  modeTouchBtn.addEventListener('click', handleModeTouchClick);
+  modeGyroBtn.addEventListener('click', handleModeGyroClick);
+  gyroPermBtn.addEventListener('click', handleGyroPermBtnClick);
   gyroCalBtn.addEventListener('click', handleGyroCalibrate);
 
   sliderTrackEl.addEventListener('pointerdown', handleSliderDown);
@@ -615,8 +636,9 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
   document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('blur', releaseAllControls);
 
-  // Continuous ~31 Hz control packet transmitter & UI updater
+  // Continuous ~31 Hz control packet transmitter (skipped while disconnected or hidden)
   const sendIntervalId = window.setInterval(() => {
+    if (document.hidden || client.getStatus() !== 'CONNECTED') return;
     syncControlVisualsAndSend(true);
   }, CONTROL_SEND_INTERVAL_MS);
 
@@ -625,17 +647,36 @@ export function mountPhoneControllerView(initialRoomRaw: string): () => void {
     client.connect(initialRoom);
   }
 
+  let disposed = false;
   const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
     window.clearInterval(sendIntervalId);
     stopGyroListener();
     releaseAllControls();
     padController.dispose();
     client.dispose();
+    connectBtnEl.removeEventListener('click', handleConnectClick);
+    roomInputEl.removeEventListener('input', handleRoomInput);
+    roomInputEl.removeEventListener('keydown', handleRoomKeyDown);
+    modeTouchBtn.removeEventListener('click', handleModeTouchClick);
+    modeGyroBtn.removeEventListener('click', handleModeGyroClick);
+    gyroPermBtn.removeEventListener('click', handleGyroPermBtnClick);
+    gyroCalBtn.removeEventListener('click', handleGyroCalibrate);
+    sliderTrackEl.removeEventListener('pointerdown', handleSliderDown);
+    sliderTrackEl.removeEventListener('pointermove', handleSliderMove);
+    sliderTrackEl.removeEventListener('pointerup', handleSliderUp);
+    sliderTrackEl.removeEventListener('pointercancel', handleSliderUp);
+    sliderTrackEl.removeEventListener('lostpointercapture', handleSliderUp);
+    sliderTrackEl.removeEventListener('contextmenu', preventContext);
     document.removeEventListener('visibilitychange', handleVisibilityChange);
     window.removeEventListener('blur', releaseAllControls);
+    window.removeEventListener('beforeunload', dispose);
+    window.removeEventListener('pagehide', dispose);
     root.remove();
   };
 
   window.addEventListener('beforeunload', dispose);
+  window.addEventListener('pagehide', dispose);
   return dispose;
 }

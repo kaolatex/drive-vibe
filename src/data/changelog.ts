@@ -83,6 +83,12 @@ export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
           'ลดอาการจอสั่นที่ความเร็วสูงด้วย fixed-timestep interpolation และ micro-vibration แบบจำกัดเพดาน พร้อมแก้รถลอยบนเนินหญ้าและปรับแรงต้าน/แรงยึดเกาะข้ามขอบถนนให้นุ่มนวลขึ้น',
       },
       {
+        badge: 'IMPROVED',
+        title: 'Pre-Merge Stability, Audio & iPad Fixes',
+        description:
+          'แก้บั๊กแสง/ท้องฟ้า/เงาและ CloudDome, แก้ลานจอดชมวิวกรวดล่องหน 2 จุด และขยาย guardrail collision ให้ครบทุกโซน, แก้ memory leak ตอนสลับแมพ/รถ, ใช้ shared AudioContext พร้อมปิดเสียงทุกแชนเนลตอน pause และรองรับ iOS Safari, แก้ Multi-touch กล้อง/Slider, Watchdog บน Phone Joystick และปรับตำแหน่งไมล์ไม่ให้ทับปุ่ม GAS บน iPad',
+      },
+      {
         badge: 'ROADMAP',
         title: 'Bangsaen Coast (In Dev)',
         description:

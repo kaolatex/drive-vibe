@@ -43,7 +43,6 @@ body,
   inset: 0;
   pointer-events: none;
   color: #f4f5f7;
-  z-index: 10;
 }
 
 /* ============================================================
@@ -681,7 +680,7 @@ body,
   margin-bottom: 8px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (orientation: portrait) {
   .garage-bottom-dock {
     flex-direction: column;
     align-items: stretch;
@@ -953,7 +952,7 @@ body,
   margin-bottom: 8px;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px) and (orientation: portrait) {
   .maps-bottom-dock {
     flex-direction: column;
     align-items: stretch;
@@ -1174,7 +1173,7 @@ body,
 
 /* Keep speedometer cleanly above right-side touch pedals when Mobile GUI is enabled */
 .hud-bottom-right.is-mobile-lifted {
-  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 158px);
+  bottom: calc(max(16px, calc(env(safe-area-inset-bottom) + 8px)) + 168px);
   width: 232px;
   padding: 12px 14px 10px;
 }
@@ -2406,20 +2405,21 @@ body,
 }
 
 .pc-room-input {
-  width: 74px;
+  width: 78px;
   padding: 6px 10px;
   background: rgba(11, 13, 16, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.26);
   color: #ffffff;
   font-family: var(--font-display);
   font-style: italic;
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
   letter-spacing: 0.16em;
   text-align: center;
   font-variant-numeric: tabular-nums;
   transform: skewX(var(--fh-skew));
   outline: none;
+  touch-action: manipulation;
   user-select: text;
   -webkit-user-select: text;
 }
