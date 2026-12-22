@@ -461,7 +461,7 @@ function attachWindSwayAndDistanceCull(
         `,
       );
   };
-  mat.customProgramCacheKey = () => `alpine-wind-tuft-${maxRadiusMeters}`;
+  mat.customProgramCacheKey = () => 'alpine-wind-tuft-v1';
 }
 
 function createRoadMarkingsCanvas(
@@ -784,6 +784,16 @@ function createOnBeforeCompileTerrainMaterial(
           return mix(nearS, farS, smoothstep(0.22, 0.78, n) * 0.62);
         }
 
+        // Counter-rotates macro tangent-space normal XY so rotated dual-scale normals point accurately
+        vec2 sampleDualScaleNormalXY(sampler2D tex, vec2 uv, float macroRatio) {
+          vec2 nearN = texture2D(tex, uv).xy * 2.0 - 1.0;
+          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          mat2 invRot = mat2(0.80, 0.60, -0.60, 0.80);
+          vec2 farN = invRot * (texture2D(tex, rot * uv * macroRatio + vec2(17.3, 9.1)).xy * 2.0 - 1.0);
+          float n = alpineNoise(uv * 0.14);
+          return mix(nearN, farN, smoothstep(0.22, 0.78, n) * 0.62);
+        }
+
         vec3 sampleTriplanar(sampler2D tex, vec3 wp, vec3 triW, float scale) {
           vec3 sx = sampleDualScale(tex, wp.zy * scale, 0.31);
           vec3 sy = sampleDualScale(tex, wp.xz * scale, 0.31);
@@ -793,9 +803,9 @@ function createOnBeforeCompileTerrainMaterial(
 
         // Unpacks Triplanar tangent normal maps into a crisp world-space normal perturbation
         vec3 sampleTriplanarWorldNormal(sampler2D norTex, vec3 wp, vec3 wn, vec3 triW, float scale, float strength) {
-          vec2 tX = (sampleDualScale(norTex, wp.zy * scale, 0.31).xy * 2.0 - 1.0) * strength;
-          vec2 tY = (sampleDualScale(norTex, wp.xz * scale, 0.31).xy * 2.0 - 1.0) * strength;
-          vec2 tZ = (sampleDualScale(norTex, wp.xy * scale, 0.31).xy * 2.0 - 1.0) * strength;
+          vec2 tX = sampleDualScaleNormalXY(norTex, wp.zy * scale, 0.31) * strength;
+          vec2 tY = sampleDualScaleNormalXY(norTex, wp.xz * scale, 0.31) * strength;
+          vec2 tZ = sampleDualScaleNormalXY(norTex, wp.xy * scale, 0.31) * strength;
 
           vec3 nX = vec3(0.0, tX.y, tX.x);
           vec3 nY = vec3(tY.x, 0.0, tY.y);
@@ -827,7 +837,7 @@ function createOnBeforeCompileTerrainMaterial(
           }
         }
 
-        vec3 triW = pow(abs(wn), vec3(4.2));
+        vec3 triW = pow(max(abs(wn), vec3(1e-4)), vec3(4.2));
         triW /= (triW.x + triW.y + triW.z + 1e-5);
 
         float macroVar = alpineFragFbm(wp.xz * 0.0038);
@@ -851,7 +861,7 @@ function createOnBeforeCompileTerrainMaterial(
         // Modulate natural green tint directly by leafy_grass texture contrast so real grass grain pops!
         vec3 grassAlbedo = grassTint * (0.44 + grassLuma * 1.38) + grassContrast * vec3(0.035, 0.055, 0.018);
         float grassRough = clamp(sampleDualScale(uGrassRough, wp.xz * 0.125, 0.28).r * 1.12, 0.84, 0.99);
-        vec2 gNor2 = (sampleDualScale(uGrassNor, wp.xz * 0.125, 0.28).xy * 2.0 - 1.0) * 1.85;
+        vec2 gNor2 = sampleDualScaleNormalXY(uGrassNor, wp.xz * 0.125, 0.28) * 1.85;
         vec3 grassPerturb = vec3(gNor2.x, 0.0, gNor2.y) + alpineDetailNormal(wp, wn, 0.048, 0.18);
 
         // 2. High-Contrast Steep Fractured Swiss Granite Cliff Rock (starts at 20°-22° slope, strong 2.5x NormalMap!)
@@ -870,7 +880,7 @@ function createOnBeforeCompileTerrainMaterial(
         vec3 snowTex = sampleDualScale(uSnowDiff, wp.xz * 0.048, 0.31);
         vec3 snowAlbedo = mix(snowTex, vec3(0.84, 0.90, 0.97), 0.38) * (0.88 + patchVar * 0.16);
         float snowRough = clamp(sampleDualScale(uSnowRough, wp.xz * 0.048, 0.31).r * 0.90, 0.52, 0.86);
-        vec2 sNor2 = (sampleDualScale(uSnowNor, wp.xz * 0.048, 0.31).xy * 2.0 - 1.0) * 1.35;
+        vec2 sNor2 = sampleDualScaleNormalXY(uSnowNor, wp.xz * 0.048, 0.31) * 1.35;
         vec3 snowPerturb = vec3(sNor2.x, 0.0, sNor2.y)
                          + alpineDetailNormal(wp, wn, 0.017, 0.68)
                          + alpineDetailNormal(wp, wn, 0.065, 0.34);
@@ -880,7 +890,7 @@ function createOnBeforeCompileTerrainMaterial(
         float wetMask = 1.0 - smoothstep(uWaterLevel - 0.2, uWaterLevel + 1.35, wp.y);
         vec3 pebAlbedo = pebTex * mix(vec3(0.76, 0.78, 0.80), vec3(0.32, 0.38, 0.42), wetMask);
         float pebRough = mix(0.86, 0.30, wetMask);
-        vec2 pNor2 = (sampleDualScale(uPebbleNor, wp.xz * 0.14, 0.36).xy * 2.0 - 1.0) * 1.45;
+        vec2 pNor2 = sampleDualScaleNormalXY(uPebbleNor, wp.xz * 0.14, 0.36) * 1.45;
         vec3 pebPerturb = vec3(pNor2.x, 0.0, pNor2.y);
 
         // --- Compute 4-Layer Splat Weights ---
@@ -936,22 +946,24 @@ function createOnBeforeCompileTerrainMaterial(
       .replace(
         '#include <fog_fragment>',
         /* glsl */ `
-        #ifdef USE_FOG
+        #if defined( USE_FOG ) && defined( FOG_EXP2 )
           vec3 camToFrag = normalize( vAlpineWorldPos - cameraPosition );
           float sunAlign = max( dot( camToFrag, normalize( uSunDir ) ), 0.0 );
           float lowSunFog = 1.0 - clamp( uSunDir.y * 2.2, 0.0, 1.0 );
           // Directional Aerial Perspective: warm golden in-scattering toward sun, crisp cool blue away from sun
           vec3 aerialWarm = mix( fogColor, uSunColor, 0.34 + lowSunFog * 0.36 );
           vec3 aerialCool = fogColor * vec3( 0.88, 0.95, 1.08 );
-          vec3 dirFogColor = mix( aerialCool, aerialWarm, pow( sunAlign, 2.2 ) );
+          vec3 dirFogColor = mix( aerialCool, aerialWarm, pow( max( sunAlign, 1e-4 ), 2.2 ) );
           float fogFactor = 1.0 - exp( - fogDensity * fogDensity * vFogDepth * vFogDepth );
           gl_FragColor.rgb = mix( gl_FragColor.rgb, dirFogColor, clamp( fogFactor, 0.0, 1.0 ) );
+        #elif defined( USE_FOG )
+          #include <fog_fragment>
         #endif
         `,
       );
   };
 
-  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v4-aerial';
+  mat.customProgramCacheKey = () => 'alpine-valley-triplanar-4layer-v5-aerial';
   return mat;
 }
 
@@ -984,7 +996,7 @@ function attachFoliageAoAndRimShader(
         '#include <begin_vertex>',
         /* glsl */ `
         #include <begin_vertex>
-        vFoliageHeight = clamp( ( position.y - 1.2 ) / 10.6, 0.0, 1.0 );
+        vFoliageHeight = clamp( ( position.y - 0.69 ) / 11.51, 0.0, 1.0 );
         `,
       )
       .replace(
@@ -1020,19 +1032,19 @@ function attachFoliageAoAndRimShader(
         `,
       )
       .replace(
-        '#include <dithering_fragment>',
+        '#include <fog_fragment>',
         /* glsl */ `
-        // Subtle warm backlit foliage translucency when looking toward low sun
+        // Subtle warm backlit foliage translucency in linear space BEFORE fog attenuation
         vec3 toCam = normalize( cameraPosition - vFoliageWorldPos );
-        float backLight = pow( max( dot( -toCam, normalize( uSunDir ) ), 0.0 ), 3.2 );
+        float backLight = pow( max( dot( -toCam, normalize( uSunDir ) ), 1e-4 ), 3.2 );
         float lowSunBoost = 0.55 + ( 1.0 - clamp( uSunDir.y * 2.1, 0.0, 1.0 ) ) * 0.95;
         vec3 rimGlow = uSunColor * vec3( 0.72, 0.88, 0.36 ) * backLight * vFoliageHeight * 0.24 * lowSunBoost;
         gl_FragColor.rgb += rimGlow;
-        #include <dithering_fragment>
+        #include <fog_fragment>
         `,
       );
   };
-  mat.customProgramCacheKey = () => 'alpine-spruce-ao-rim-v1';
+  mat.customProgramCacheKey = () => 'alpine-spruce-ao-rim-v2';
 }
 
 export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMaterialBundle {
@@ -1154,9 +1166,11 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     polygonOffsetUnits: 2,
   });
 
+  let disposed = false;
   const asphaltImg = new Image();
   asphaltImg.crossOrigin = 'anonymous';
   asphaltImg.onload = () => {
+    if (disposed) return;
     const nextTex = createRoadMarkingsCanvas(asphaltImg, maxAnisotropy);
     roadMat.map = nextTex;
     roadMat.needsUpdate = true;
@@ -1434,6 +1448,8 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
       sunUniforms.uSunColor.value.setHex(sunColorHex);
     },
     dispose: () => {
+      disposed = true;
+      asphaltImg.onload = null;
       roadDiffuseTex.dispose();
       apronDiffuseTex.dispose();
       for (const d of disposables) {

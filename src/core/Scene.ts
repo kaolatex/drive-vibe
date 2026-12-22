@@ -20,6 +20,7 @@ import {
   CinematicGradeShader,
   clampShadowSunDirection,
   createSunCoronaRig,
+  SUN_CORONA_DISTANCE,
   type SunCoronaRig,
 } from './VibeLightingPipeline';
 
@@ -231,10 +232,10 @@ export class Scene {
         float skyElev = clamp( viewDir.y, 0.0, 1.0 );
 
         // Deep alpine azure zenith blending down into atmospheric horizon fog color
-        vec3 swissAzure = mix( uHorizonColor * 0.92, vec3( 0.015, 0.16, 0.60 ), pow( skyElev, 0.50 ) );
+        vec3 swissAzure = mix( uHorizonColor * 0.92, vec3( 0.015, 0.16, 0.60 ), pow( max( skyElev, 1e-4 ), 0.50 ) );
         vec3 skyClamped = min( texColor, vec3( 1.05 ) );
         vec3 dayBlended = mix( skyClamped, swissAzure, uSwissAzureBlend );
-        vec3 twilightSky = mix( vec3( 0.12, 0.10, 0.22 ), vec3( 0.012, 0.025, 0.09 ), pow( skyElev, 0.52 ) );
+        vec3 twilightSky = mix( vec3( 0.12, 0.10, 0.22 ), vec3( 0.012, 0.025, 0.09 ), pow( max( skyElev, 1e-4 ), 0.52 ) );
         vec3 baseSky = mix( dayBlended, twilightSky, uTwilightFactor );
 
         // Seamlessly blend far horizon band with directional aerial perspective (warm sun-side, cool opposite!)
@@ -243,12 +244,12 @@ export class Scene {
         float lowSun = 1.0 - clamp( uSunDir.y * 2.2, 0.0, 1.0 );
         vec3 warmHorizon = mix( uHorizonColor, uSunColor, lowSun * 0.48 );
         vec3 coolHorizon = uHorizonColor * vec3( 0.88, 0.94, 1.06 );
-        vec3 dirHorizon = mix( coolHorizon, warmHorizon, pow( muRaw, 1.8 ) );
+        vec3 dirHorizon = mix( coolHorizon, warmHorizon, pow( max( muRaw, 1e-4 ), 1.8 ) );
         baseSky = mix( baseSky, dirHorizon, horizonBand * mix( 0.62, 0.40, uTwilightFactor ) );
 
         // Soft background atmospheric Mie scatter around sun (crisp HDR sun disc rendered by RealSunCoronaBillboard!)
-        float innerHalo = pow( muRaw, mix( 120.0, 32.0, lowSun ) ) * mix( 0.24, 0.48, lowSun );
-        float outerHalo = pow( muRaw, mix( 14.0, 6.0, lowSun ) ) * mix( 0.07, 0.22, lowSun );
+        float innerHalo = pow( max( muRaw, 1e-4 ), mix( 120.0, 32.0, lowSun ) ) * mix( 0.24, 0.48, lowSun );
+        float outerHalo = pow( max( muRaw, 1e-4 ), mix( 14.0, 6.0, lowSun ) ) * mix( 0.07, 0.22, lowSun );
         float visMask = smoothstep( -0.02, 0.04, viewDir.y );
         float sunVis = ( 1.0 - uTwilightFactor * 0.82 ) * visMask;
 
@@ -337,6 +338,7 @@ export class Scene {
    */
   public setGraphicsQuality(quality: GraphicsQuality): void {
     if (this.graphicsQuality === quality) return;
+    const prevMsaa = GRAPHICS_PROFILES[this.graphicsQuality].msaaSamples;
     this.graphicsQuality = quality;
     const profile = GRAPHICS_PROFILES[quality];
 
@@ -356,8 +358,14 @@ export class Scene {
     this.renderer.shadowMap.needsUpdate = true;
 
     if (this.composer) {
+      if (profile.msaaSamples !== prevMsaa && this.renderPass) {
+        const activeCam = this.renderPass.camera;
+        this.disposePostProcessing();
+        this.initPostProcessing(activeCam);
+        return;
+      }
+      // EffectComposer.setPixelRatio() internally calls setSize()
       this.composer.setPixelRatio(pixelRatio);
-      this.composer.setSize(this.viewportWidth, this.viewportHeight);
     }
     if (this.bloomPass) {
       this.bloomPass.enabled = profile.bloomEnabled;
@@ -373,13 +381,11 @@ export class Scene {
     const preset = LIGHTING_PRESETS[presetId];
     this.activePreset = preset;
     this.timeCyclePhase = getPresetCyclePhase(presetId);
+    this.lastTexelX = Number.NaN;
 
     if (this.atmosphereMode === 'alpine') {
       const s = evaluateSunCycle(this.timeCyclePhase, this.sunCycleState);
       this.applySunStateToScene(s, true);
-      if (this.gradePass) {
-        this.syncGradePassUniforms(preset);
-      }
       return preset;
     }
 
@@ -388,7 +394,6 @@ export class Scene {
     this.cycleSunDir.copy(this.activeSunOffset).normalize();
     this.currentElevationDeg = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(this.cycleSunDir.y, -1, 1)));
     this.currentTwilightFactor = presetId === 'sunset' ? 0.16 : 0.0;
-    this.lastTexelX = Number.NaN;
 
     this.sunLight.color.setHex(preset.sunColor);
     this.sunLight.intensity = preset.sunIntensity;
@@ -433,12 +438,14 @@ export class Scene {
   }
 
   /** Enables or disables smooth continuous Dynamic Sun Cycle atmosphere cycling. */
-  public setAutoTimeCycle(enabled: boolean): void {
+  public setAutoTimeCycle(enabled: boolean, applyPreset = true): void {
     if (this.autoTimeCycle === enabled) return;
     this.autoTimeCycle = enabled;
     this.envBakeCooldown = 0;
     if (!enabled) {
-      this.setLightingPreset(this.activePreset.id);
+      if (applyPreset) {
+        this.setLightingPreset(this.activePreset.id);
+      }
     } else {
       const s = evaluateSunCycle(this.timeCyclePhase, this.sunCycleState);
       this.applySunStateToScene(s, true);
@@ -509,9 +516,9 @@ export class Scene {
     this.fallbackSky.position.set(worldPosition.x, 0, worldPosition.z);
     if (this.sunCorona.mesh.visible) {
       this.sunCorona.mesh.position.set(
-        worldPosition.x + this.cycleSunDir.x * 4200,
-        worldPosition.y + this.cycleSunDir.y * 4200,
-        worldPosition.z + this.cycleSunDir.z * 4200,
+        worldPosition.x + this.cycleSunDir.x * SUN_CORONA_DISTANCE,
+        worldPosition.y + this.cycleSunDir.y * SUN_CORONA_DISTANCE,
+        worldPosition.z + this.cycleSunDir.z * SUN_CORONA_DISTANCE,
       );
     }
     this.applyShadowCameraTarget(worldPosition);
@@ -631,6 +638,7 @@ export class Scene {
     this.syncSkyUniformsFromState(this.fallbackSky, s);
     this.fallbackSky.visible = true;
     this.scene.background = null;
+    this.scene.environmentRotation?.set(0, 0, 0);
     this.scene.environmentIntensity = s.envIntensity;
 
     // Rebake low-res PMREM strictly on preset switch OR when sun moves >= 6.5° (never per frame!)
@@ -663,6 +671,7 @@ export class Scene {
     u.mieCoefficient.value = s.mieCoefficient;
     u.mieDirectionalG.value = s.mieDirectionalG;
     if (u.showSunDisc) u.showSunDisc.value = 0.0; // We render our own crisp haloed sun disc from uSunDir!
+    if (u.cloudCoverage) u.cloudCoverage.value = 0.0; // Use CloudDome instead of Three.js built-in Sky clouds
     if (u.uSwissAzureBlend) u.uSwissAzureBlend.value = s.azureBlend;
     if (u.uTwilightFactor) u.uTwilightFactor.value = s.twilightFactor;
     (u.sunPosition.value as THREE.Vector3).copy(this.sunScaledScratch);
@@ -675,10 +684,12 @@ export class Scene {
     if (width <= 0 || height <= 0) return;
     this.viewportWidth = width;
     this.viewportHeight = height;
+    const pixelRatio = resolveEffectivePixelRatio(GRAPHICS_PROFILES[this.graphicsQuality]);
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
 
     if (this.composer) {
-      this.composer.setSize(width, height);
+      this.composer.setPixelRatio(pixelRatio);
     }
     if (this.bloomPass) {
       this.syncBloomPassResolution();
@@ -715,21 +726,7 @@ export class Scene {
     this.renderer.render(this.scene, camera);
   }
 
-  public dispose(): void {
-    this.disposed = true;
-
-    this.disposeEnvironmentTextures();
-    this.fallbackSky.geometry.dispose();
-    if (this.fallbackSky.material instanceof THREE.Material) {
-      this.fallbackSky.material.dispose();
-    }
-    this.skyBakeMesh.geometry.dispose();
-    if (this.skyBakeMesh.material instanceof THREE.Material) {
-      this.skyBakeMesh.material.dispose();
-    }
-    this.sunCorona.dispose();
-    this.pmremGenerator.dispose();
-
+  private disposePostProcessing(): void {
     if (this.bloomPass) {
       this.bloomPass.dispose();
       this.bloomPass = null;
@@ -751,6 +748,25 @@ export class Scene {
       this.composerTarget = null;
     }
     this.renderPass = null;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+
+    this.disposeEnvironmentTextures();
+    this.fallbackSky.geometry.dispose();
+    if (this.fallbackSky.material instanceof THREE.Material) {
+      this.fallbackSky.material.dispose();
+    }
+    this.skyBakeMesh.geometry.dispose();
+    if (this.skyBakeMesh.material instanceof THREE.Material) {
+      this.skyBakeMesh.material.dispose();
+    }
+    this.sunCorona.dispose();
+    this.sunLight.dispose();
+    this.hemiLight.dispose();
+    this.pmremGenerator.dispose();
+    this.disposePostProcessing();
 
     this.groundMesh.geometry.dispose();
     if (this.groundMesh.material instanceof THREE.Material) {
@@ -773,6 +789,10 @@ export class Scene {
     });
 
     this.composer = new EffectComposer(this.renderer, this.composerTarget);
+    // Avoid wasting MSAA memory/resolve on EffectComposer's ping-pong buffer (only renderTarget1 renders 3D geometry)
+    if (this.composer.renderTarget2) {
+      this.composer.renderTarget2.samples = 0;
+    }
     this.composer.setPixelRatio(pixelRatio);
     this.composer.setSize(this.viewportWidth, this.viewportHeight);
 
@@ -892,15 +912,13 @@ export class Scene {
         const entry: CachedSky = { background: skyTex, envTarget };
         this.skyCache.set(preset.id, entry);
 
-        // Guard against race conditions if the user switched modes while downloading
-        if (this.activePreset.id === preset.id) {
-          const isAlpineDay = this.atmosphereMode === 'alpine' && preset.id === 'day';
-          this.mountCachedSky(
-            entry,
-            preset,
-            isAlpineDay ? 0.95 : undefined,
-            isAlpineDay ? 0.9 : undefined,
-          );
+        // Guard against race conditions if the user switched modes or enabled autoTimeCycle while downloading
+        if (
+          this.atmosphereMode !== 'alpine' &&
+          !this.autoTimeCycle &&
+          this.activePreset.id === preset.id
+        ) {
+          this.mountCachedSky(entry, preset);
         }
       },
       undefined,
@@ -925,6 +943,7 @@ export class Scene {
       uniforms.mieCoefficient.value = Math.min(preset.skyShader.mieCoefficient, 0.006);
       uniforms.mieDirectionalG.value = Math.min(preset.skyShader.mieDirectionalG, 0.82);
       if (uniforms.showSunDisc) uniforms.showSunDisc.value = 0.0;
+      if (uniforms.cloudCoverage) uniforms.cloudCoverage.value = 0.0;
       if (uniforms.uSunDir) (uniforms.uSunDir.value as THREE.Vector3).copy(this.cycleSunDir);
       if (uniforms.uSunColor) (uniforms.uSunColor.value as THREE.Color).setHex(preset.sunColor);
       if (uniforms.uHorizonColor) (uniforms.uHorizonColor.value as THREE.Color).setHex(preset.fogColor);
@@ -950,6 +969,7 @@ export class Scene {
 
     this.fallbackSky.visible = true;
     this.scene.background = null;
+    this.scene.environmentRotation?.set(0, 0, 0);
     this.scene.environment = nextEnvTarget.texture;
     this.scene.environmentIntensity = 0.82;
   }

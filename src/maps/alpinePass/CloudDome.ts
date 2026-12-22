@@ -21,6 +21,8 @@ export function createAlpineCloudDome(): BuiltCloudDome {
     uniforms: {
       uTime: { value: 0 },
       uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.42).normalize() },
+      uSunColor: { value: new THREE.Color(0xfff5e4) },
+      uTwilightFactor: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vDir;
@@ -32,6 +34,8 @@ export function createAlpineCloudDome(): BuiltCloudDome {
     fragmentShader: /* glsl */ `
       uniform float uTime;
       uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uTwilightFactor;
       varying vec3 vDir;
 
       float hash(vec2 p) {
@@ -78,8 +82,10 @@ export function createAlpineCloudDome(): BuiltCloudDome {
         if (alpha <= 0.01) discard;
 
         float sunLit = clamp(dot(normalize(vDir), normalize(uSunDir)) * 0.5 + 0.5, 0.0, 1.0);
-        vec3 shadowCol = vec3(0.74, 0.83, 0.94);
-        vec3 brightCol = vec3(0.99, 0.995, 1.0);
+        vec3 dayShadow = vec3(0.48, 0.62, 0.82);
+        vec3 twilightShadow = vec3(0.08, 0.11, 0.24);
+        vec3 shadowCol = mix(dayShadow, twilightShadow, uTwilightFactor);
+        vec3 brightCol = mix(vec3(0.92, 0.94, 0.98), uSunColor, 0.52) * mix(1.0, 0.42, uTwilightFactor);
         vec3 cloudCol = mix(shadowCol, brightCol, smoothstep(0.25, 0.88, detail + sunLit * 0.35));
 
         gl_FragColor = vec4(cloudCol, alpha);

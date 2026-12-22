@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 const MIN_SHADOW_ELEVATION_RAD = THREE.MathUtils.degToRad(16);
-const SUN_CORONA_DISTANCE = 4200;
+export const SUN_CORONA_DISTANCE = 4200;
 
 /**
  * Post-tonemap Cinematic Color Grading Pass (1 lightweight full-screen pass, Zero GC):
@@ -51,8 +51,8 @@ export const CinematicGradeShader = {
       col = (col - 0.5) * (1.0 + (uContrast - 1.0) * 0.55) + 0.5;
       col = max(col, vec3(0.0));
 
-      // Split toning: cool atmospheric shadows + warm sunlit highlights
-      float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      // Split toning: cool atmospheric shadows + warm sunlit highlights (display-space sRGB luma after OutputPass)
+      float luma = dot(col, vec3(0.299, 0.587, 0.114));
       float shadowMask = clamp(1.0 - smoothstep(0.04, 0.52, luma), 0.0, 1.0);
       float highlightMask = clamp(smoothstep(0.36, 0.90, luma), 0.0, 1.0);
       col += shadowMask * uShadowTint;
@@ -63,7 +63,7 @@ export const CinematicGradeShader = {
       float minC = min(col.r, min(col.g, col.b));
       float sat = maxC - minC;
       float vibFactor = 1.0 + uVibrance * (1.0 - sat);
-      float postLuma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      float postLuma = dot(col, vec3(0.299, 0.587, 0.114));
       col = mix(vec3(postLuma), col, uSaturation * vibFactor);
 
       // Subtle optical edge vignette
@@ -139,7 +139,7 @@ export function createSunCoronaRig(): SunCoronaRig {
 
         // Tight bright inner corona + broad soft Mie atmospheric scattering halo
         float innerGlow = exp(-r * mix(9.2, 6.2, uLowSunFactor)) * mix(0.95, 1.25, uLowSunFactor);
-        float outerMie  = pow(max(0.0, 1.0 - r), mix(3.4, 2.35, uLowSunFactor)) * mix(0.24, 0.48, uLowSunFactor);
+        float outerMie  = pow(max(1e-4, 1.0 - r), mix(3.4, 2.35, uLowSunFactor)) * mix(0.24, 0.48, uLowSunFactor);
 
         vec3 coreTint = mix(vec3(1.0, 0.99, 0.96), vec3(1.0, 0.88, 0.72), uLowSunFactor);
         vec3 haloTint = mix(uSunColor, vec3(1.0, 0.56, 0.24), uLowSunFactor * 0.45);
@@ -159,7 +159,7 @@ export function createSunCoronaRig(): SunCoronaRig {
   const mesh = new THREE.Mesh(geo, mat);
   mesh.name = 'RealSunCoronaBillboard';
   mesh.frustumCulled = false;
-  mesh.renderOrder = -1;
+  mesh.renderOrder = -2;
 
   const update = (
     sunDir: THREE.Vector3,

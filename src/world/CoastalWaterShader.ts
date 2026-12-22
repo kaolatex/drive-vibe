@@ -84,24 +84,24 @@ void main() {
 
   // Schlick Fresnel reflection
   float NdotV = clamp(dot(N, V), 0.0, 1.0);
-  float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.4);
+  float fresnel = 0.04 + 0.96 * pow(max(1.0 - NdotV, 1e-4), 4.4);
 
   // Reflected Golden Hour sky gradient
   vec3 R = reflect(-V, N);
   float skyElev = clamp(R.y, 0.0, 1.0);
-  vec3 skyReflect = mix(uSkyHorizonColor, uSkyZenithColor, pow(skyElev, 0.65));
+  vec3 skyReflect = mix(uSkyHorizonColor, uSkyZenithColor, pow(max(skyElev, 1e-4), 0.65));
 
   // Add subtle warm western sun glow to reflected sky
   float sunAlign = max(dot(R, uSunDir), 0.0);
-  skyReflect += uSunColor * pow(sunAlign, 10.0) * 0.28;
+  skyReflect += uSunColor * pow(max(sunAlign, 1e-4), 10.0) * 0.28;
 
   // Base tropical Gulf of Thailand teal-blue water body
   vec3 waterBody = mix(uDeepColor, uShallowColor, clamp(hC * 0.55 + (1.0 - NdotV) * 0.25, 0.0, 1.0));
   vec3 color = mix(waterBody, skyReflect, clamp(fresnel * 0.92, 0.0, 0.94));
 
   // Crisp shimmering sun glints on wave crests
-  float specTight = pow(sunAlign, 220.0) * 1.15;
-  float specBroad = pow(sunAlign, 36.0) * 0.22;
+  float specTight = pow(max(sunAlign, 1e-4), 220.0) * 1.15;
+  float specBroad = pow(max(sunAlign, 1e-4), 36.0) * 0.22;
   color += uSunColor * (specTight + specBroad);
 
   // Exponential-squared distance fog matching THREE.FogExp2 in Scene.ts
