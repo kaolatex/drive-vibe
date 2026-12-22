@@ -233,6 +233,7 @@ export class HUD {
   private readonly settingsTabPanels = new Map<SettingsTab, HTMLElement>();
   private readonly settingsSessionInGameEl: HTMLElement;
   private readonly settingsSessionLobbyEl: HTMLElement;
+  private readonly settingsVersionBtn: HTMLButtonElement;
   private readonly lightingGroupEl: HTMLElement;
   private readonly timeCycleBtn: HTMLButtonElement;
   private readonly fpsCounterBtn: HTMLButtonElement;
@@ -837,18 +838,27 @@ export class HUD {
               <div class="settings-session-group" data-ui="settings-session-lobby">
                 <div class="fh-row fh-row-static" style="--r:0">
                   <div class="fh-row-meta">
-                    <span class="fh-row-title">Drive Vibe Build</span>
-                    <span class="fh-row-desc">เวอร์ชันปัจจุบันสำหรับทดสอบบนเบราว์เซอร์</span>
-                  </div>
-                  <span class="fh-row-value">${APP_VERSION_LABEL}</span>
-                </div>
-                <div class="fh-row fh-row-static" style="--r:1">
-                  <div class="fh-row-meta">
                     <span class="fh-row-title">Active Map Status</span>
                     <span class="fh-row-desc" data-ui="settings-map-status-desc">—</span>
                   </div>
                   <span class="fh-row-value" data-ui="settings-map-status-val">—</span>
                 </div>
+              </div>
+
+              <div class="fh-row" style="--r:2">
+                <div class="fh-row-meta">
+                  <span class="fh-row-title">Drive Vibe Build</span>
+                  <span class="fh-row-desc">เวอร์ชันปัจจุบัน · กดเพื่อดูรายการอัปเดต (Update Log)</span>
+                </div>
+                <button
+                  type="button"
+                  class="settings-action-btn settings-version-btn"
+                  data-ui="settings-version-btn"
+                  title="ดู Update Log / Patch Notes"
+                  aria-label="Open Update Log for ${APP_VERSION_LABEL}"
+                >
+                  ${APP_VERSION_LABEL} · LOG →
+                </button>
               </div>
             </div>
           </div>
@@ -964,6 +974,7 @@ export class HUD {
     this.backToTitleBtn = this.query('[data-ui="back-to-title"]') as HTMLButtonElement;
     this.settingsSessionInGameEl = this.query('[data-ui="settings-session-ingame"]');
     this.settingsSessionLobbyEl = this.query('[data-ui="settings-session-lobby"]');
+    this.settingsVersionBtn = this.query('[data-ui="settings-version-btn"]') as HTMLButtonElement;
     for (const tab of ['display', 'audio', 'controls', 'session'] as const) {
       this.settingsTabButtons.set(
         tab,
@@ -1016,6 +1027,7 @@ export class HUD {
       btn.addEventListener('click', this.handleLobbyTabClick);
     }
     this.lobbyVersionBtn.addEventListener('click', this.handleOpenChangelogClick);
+    this.settingsVersionBtn.addEventListener('click', this.handleOpenChangelogClick);
     this.changelogCloseBtn.addEventListener('click', this.handleCloseChangelogClick);
     this.changelogAckBtn.addEventListener('click', this.handleCloseChangelogClick);
     this.changelogBackdropEl.addEventListener('click', this.handleChangelogBackdropClick);
@@ -1396,6 +1408,7 @@ export class HUD {
       btn.removeEventListener('click', this.handleLobbyTabClick);
     }
     this.lobbyVersionBtn.removeEventListener('click', this.handleOpenChangelogClick);
+    this.settingsVersionBtn.removeEventListener('click', this.handleOpenChangelogClick);
     this.changelogCloseBtn.removeEventListener('click', this.handleCloseChangelogClick);
     this.changelogAckBtn.removeEventListener('click', this.handleCloseChangelogClick);
     this.changelogBackdropEl.removeEventListener('click', this.handleChangelogBackdropClick);
@@ -1861,6 +1874,7 @@ export class HUD {
 
   private readonly handleOpenChangelogClick = (): void => {
     this.lobbyVersionBtn.blur();
+    this.settingsVersionBtn.blur();
     this.setChangelogOpen(true);
   };
 

@@ -1594,6 +1594,17 @@ body,
   color: var(--fh-accent);
 }
 
+.settings-version-btn {
+  color: var(--fh-accent);
+  border-color: rgba(217, 38, 255, 0.45);
+}
+
+.settings-version-btn:hover {
+  background: var(--fh-accent);
+  color: #ffffff;
+  border-color: var(--fh-accent);
+}
+
 .settings-segmented {
   display: inline-flex;
   gap: 6px;
