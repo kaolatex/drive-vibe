@@ -1636,18 +1636,46 @@ export class HUD {
     this.changelogSubEl.textContent = release.subtitle;
     this.changelogDateEl.textContent = release.date;
 
-    this.changelogListEl.innerHTML = release.items
-      .map(
-        (item, idx) => `
-          <article class="changelog-item" style="--r:${idx}">
-            <span class="changelog-badge is-${item.badge.toLowerCase()}">${item.badge}</span>
-            <div class="changelog-item-copy">
-              <h3 class="changelog-item-title">${item.title}</h3>
-              <p class="changelog-item-desc">${item.description}</p>
-            </div>
-          </article>
-        `,
-      )
+    const groupMeta: ReadonlyArray<{
+      badge: ChangelogRelease['items'][number]['badge'];
+      label: string;
+    }> = [
+      { badge: 'NEW', label: 'NEW FEATURES' },
+      { badge: 'BETA', label: 'BETA' },
+      { badge: 'IMPROVED', label: 'IMPROVED & FIXES' },
+      { badge: 'ROADMAP', label: 'ROADMAP' },
+    ];
+
+    let animIdx = 0;
+    this.changelogListEl.innerHTML = groupMeta
+      .map(({ badge, label }) => {
+        const grouped = release.items.filter((item) => item.badge === badge);
+        if (grouped.length === 0) return '';
+        const slug = badge.toLowerCase();
+        const rowsHtml = grouped
+          .map(
+            (item) => `
+              <article class="changelog-item is-${slug}" style="--r:${animIdx++}">
+                <span class="changelog-badge is-${slug}">${item.badge}</span>
+                <div class="changelog-item-copy">
+                  <h3 class="changelog-item-title">${item.title}</h3>
+                  <p class="changelog-item-desc">${item.description}</p>
+                </div>
+              </article>
+            `,
+          )
+          .join('');
+
+        return `
+          <section class="changelog-group is-${slug}">
+            <header class="changelog-group-header">
+              <span class="changelog-group-title">${label}</span>
+              <span class="changelog-group-count">${grouped.length}</span>
+            </header>
+            <div class="changelog-group-list">${rowsHtml}</div>
+          </section>
+        `;
+      })
       .join('');
   }
 
