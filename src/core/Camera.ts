@@ -99,6 +99,7 @@ export class Camera {
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private activePointerId: number | null = null;
 
   // Admin Free-Cam flight state
   private adminMode = false;
@@ -134,7 +135,7 @@ export class Camera {
   constructor(domElement: HTMLElement) {
     this.domElement = domElement;
     const width = domElement.clientWidth || window.innerWidth;
-    const height = domElement.clientHeight || window.innerHeight;
+    const height = Math.max(1, domElement.clientHeight || window.innerHeight);
 
     this.camera = new THREE.PerspectiveCamera(CHASE_BASE_FOV, width / height, 0.25, 12000);
     this.camera.layers.enable(1); // Layer 1 renders near micro-foliage & boulders (skipped by Water mirror pass)
@@ -143,6 +144,8 @@ export class Camera {
     this.domElement.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
+    window.addEventListener('pointercancel', this.handlePointerCancel);
+    window.addEventListener('blur', this.handlePointerCancel);
     this.domElement.addEventListener('wheel', this.handleWheel, { passive: true });
     document.addEventListener('pointerlockchange', this.handlePointerLockChange);
     document.addEventListener('pointerlockerror', this.handlePointerLockChange);
@@ -156,8 +159,12 @@ export class Camera {
     this.followYaw = heading;
     this.freeLookYaw = 0;
     this.freeLookPitch = 0;
+    this.prevForwardSpeed = 0;
     this.smoothedLonAccel = 0;
     this.accelSpringOffset = 0;
+    this.lateralShiftOffset = 0;
+    this.smoothedShakeAmp = 0;
+    this.transitionActive = false;
     this.hasSmoothedGroundY = false;
     this.lobbyInitialized = false;
   }
@@ -255,7 +262,7 @@ export class Camera {
       hairpinLookAt: THREE.Vector3;
     } | null,
   ): void {
-    const safeDt = Math.max(dt, 1e-4);
+    const safeDt = Math.min(Math.max(dt, 1e-4), 0.05);
     this.titleClock += safeDt;
 
     let desiredFov = TITLE_FOV;
@@ -458,7 +465,7 @@ export class Camera {
 
   /** Updates 6-DOF Admin Free-Cam flight (independent of vehicle physics). */
   public updateAdminFreeCam(input: Readonly<FreeCamInputState>, dt: number): void {
-    const safeDt = Math.max(dt, 1e-4);
+    const safeDt = Math.min(Math.max(dt, 1e-4), 0.05);
 
     this.scratchEuler.set(this.adminPitch, this.adminYaw, 0, 'YXZ');
     this.camera.quaternion.setFromEuler(this.scratchEuler);
@@ -606,6 +613,8 @@ export class Camera {
     this.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
+    window.removeEventListener('pointercancel', this.handlePointerCancel);
+    window.removeEventListener('blur', this.handlePointerCancel);
     this.domElement.removeEventListener('wheel', this.handleWheel);
     document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
     document.removeEventListener('pointerlockerror', this.handlePointerLockChange);
@@ -823,22 +832,25 @@ export class Camera {
   private readonly handlePointerLockChange = (): void => {
     this.pointerLocked = document.pointerLockElement === this.domElement;
     this.isDragging = false;
+    this.activePointerId = null;
   };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    if (this.pointerLocked) return;
+    if (this.pointerLocked || this.isDragging) return;
     if (this.titleShowcaseActive) {
-      if (this.lobbyScene !== 'garage' || event.button !== 0) return;
+      if (this.lobbyScene !== 'garage' || (event.pointerType === 'mouse' && event.button !== 0)) return;
       this.isDragging = true;
+      this.activePointerId = event.pointerId;
       this.garageIdleSeconds = 0;
       this.lastPointerX = event.clientX;
       this.lastPointerY = event.clientY;
       return;
     }
     if (!this.adminMode && this.getMode() !== 'orbit' && this.getMode() !== 'chase') return;
-    if (event.button !== 0) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
 
     this.isDragging = true;
+    this.activePointerId = event.pointerId;
     this.lastPointerX = event.clientX;
     this.lastPointerY = event.clientY;
   };
@@ -880,7 +892,7 @@ export class Camera {
       return;
     }
 
-    if (!this.isDragging) return;
+    if (!this.isDragging || event.pointerId !== this.activePointerId) return;
     const dx = event.clientX - this.lastPointerX;
     const dy = event.clientY - this.lastPointerY;
     this.lastPointerX = event.clientX;
@@ -913,8 +925,16 @@ export class Camera {
     }
   };
 
-  private readonly handlePointerUp = (): void => {
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    if (event.pointerId !== this.activePointerId) return;
     this.isDragging = false;
+    this.activePointerId = null;
+  };
+
+  private readonly handlePointerCancel = (event?: Event): void => {
+    if (event instanceof PointerEvent && event.pointerId !== this.activePointerId) return;
+    this.isDragging = false;
+    this.activePointerId = null;
   };
 
   private readonly handleWheel = (event: WheelEvent): void => {

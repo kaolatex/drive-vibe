@@ -89,6 +89,7 @@ export class Input {
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('blur', this.handleBlur);
+    window.addEventListener('pagehide', this.handleBlur);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
@@ -257,6 +258,7 @@ export class Input {
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('blur', this.handleBlur);
+    window.removeEventListener('pagehide', this.handleBlur);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.pressedCodes.clear();
     this.cameraToggleListeners.clear();
@@ -280,20 +282,28 @@ export class Input {
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
     this.triggerFirstInteraction();
 
-    if (PREVENT_DEFAULT_CODES.has(event.code)) {
+    const target = event.target as HTMLElement | null;
+    const inModalOrControl =
+      target !== null &&
+      (target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target.closest('[role="dialog"]') !== null);
+
+    if (!inModalOrControl && PREVENT_DEFAULT_CODES.has(event.code)) {
       event.preventDefault();
     }
 
     if (!event.repeat) {
-      if (event.code === 'KeyC') {
+      if (event.code === 'KeyC' && !inModalOrControl) {
         for (const listener of this.cameraToggleListeners) listener();
         return;
       }
-      if (event.code === 'KeyF' || event.code === 'Tab') {
+      if ((event.code === 'KeyF' || event.code === 'Tab') && !inModalOrControl) {
         for (const listener of this.adminToggleListeners) listener();
         return;
       }
-      if (event.code === 'KeyM') {
+      if (event.code === 'KeyM' && !inModalOrControl) {
         for (const listener of this.mapToggleListeners) listener();
         return;
       }
@@ -303,7 +313,9 @@ export class Input {
       }
     }
 
-    this.pressedCodes.add(event.code);
+    if (!inModalOrControl) {
+      this.pressedCodes.add(event.code);
+    }
   };
 
   private readonly handleKeyUp = (event: KeyboardEvent): void => {
@@ -317,6 +329,7 @@ export class Input {
   private readonly handleBlur = (): void => {
     this.pressedCodes.clear();
     this.clearTouchControls();
+    this.clearExternalInput();
   };
 
   private readonly handleVisibilityChange = (): void => {

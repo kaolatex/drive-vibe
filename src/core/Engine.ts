@@ -34,10 +34,11 @@ export class Engine {
   constructor(callbacks: EngineCallbacks, options: EngineOptions = {}) {
     this.callbacks = callbacks;
     this.fixedTimestep = options.fixedTimestep ?? 1 / 60;
-    this.maxDeltaTime = options.maxDeltaTime ?? 0.1;
+    this.maxDeltaTime = options.maxDeltaTime ?? 0.05;
     this.maxSubSteps = options.maxSubSteps ?? 5;
 
     window.addEventListener('resize', this.handleResize);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   public start(): void {
@@ -59,6 +60,7 @@ export class Engine {
   public dispose(): void {
     this.stop();
     window.removeEventListener('resize', this.handleResize);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
   }
 
   private readonly tick = (timestamp: number): void => {
@@ -91,5 +93,12 @@ export class Engine {
 
   private readonly handleResize = (): void => {
     this.callbacks.onResize?.(window.innerWidth, window.innerHeight);
+  };
+
+  private readonly handleVisibilityChange = (): void => {
+    if (!document.hidden) {
+      this.lastTimestamp = performance.now();
+      this.accumulator = 0;
+    }
   };
 }

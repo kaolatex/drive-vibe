@@ -49,9 +49,9 @@ function saveFpsCounterPref(enabled: boolean): void {
 
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
-  return (
-    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
-  );
+  const coarse =
+    typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+  return coarse || navigator.maxTouchPoints > 1;
 }
 
 export function bootGame(): void {
@@ -149,42 +149,39 @@ export function bootGame(): void {
   const loadSelectedMap = async (mapId: string): Promise<void> => {
     const cfg = getMapConfig(mapId);
     if (!cfg.playable) return;
-    selectedMapId = cfg.id;
     const token = ++mapSwitchToken;
 
     if (cfg.kind === 'alpine') {
       const poses = worldManager.loadAlpinePass();
-      if (token !== mapSwitchToken) return;
+      if (token !== mapSwitchToken || !poses) return;
+      selectedMapId = cfg.id;
       const mapData = worldManager.getMapData();
       if (mapData) {
         minimap.setMapData(mapData);
         mapLoaded = true;
       }
       syncVehicleGroundSampler();
-      if (poses) {
-        activeVehicle.setPose(
-          new THREE.Vector3(poses.spawn.x, poses.spawn.y, poses.spawn.z),
-          poses.spawn.heading,
-        );
-        driftEffects.reset();
-        camera.snapToHeading(poses.spawn.heading);
-      }
+      activeVehicle.setPose(
+        new THREE.Vector3(poses.spawn.x, poses.spawn.y, poses.spawn.z),
+        poses.spawn.heading,
+      );
+      driftEffects.reset();
+      camera.snapToHeading(poses.spawn.heading);
       return;
     }
 
     const spawn = await worldManager.loadOsmMap(cfg.osmPath);
-    if (token !== mapSwitchToken) return;
+    if (token !== mapSwitchToken || !spawn) return;
+    selectedMapId = cfg.id;
     const mapData = worldManager.getMapData();
     if (mapData) {
       minimap.setMapData(mapData);
       mapLoaded = true;
     }
     syncVehicleGroundSampler();
-    if (spawn) {
-      activeVehicle.setPose(BANGSAEN_SHOWCASE_POS, BANGSAEN_SHOWCASE_HEADING);
-      driftEffects.reset();
-      camera.snapToHeading(BANGSAEN_SHOWCASE_HEADING);
-    }
+    activeVehicle.setPose(BANGSAEN_SHOWCASE_POS, BANGSAEN_SHOWCASE_HEADING);
+    driftEffects.reset();
+    camera.snapToHeading(BANGSAEN_SHOWCASE_HEADING);
   };
 
   // Boot immediately into the flagship LIVE map (`alpine-pass` — Swiss Alpine Pass)
@@ -217,7 +214,7 @@ export function bootGame(): void {
   };
 
   const setLightingPreset = (presetId: LightingPresetId): void => {
-    scene.setAutoTimeCycle(false);
+    scene.setAutoTimeCycle(false, false);
     const preset = scene.setLightingPreset(presetId);
     worldManager.applyLightingPreset(preset);
     activeVehicle.setEnvironmentNightFactor(scene.getNightGlowFactor());
@@ -254,7 +251,7 @@ export function bootGame(): void {
     const phys = activeVehicle.getPhysicsState();
     camera.transitionFromTitleToChase(phys.heading);
     minimap.setVisible(true);
-    minimap.setMobileLayout(mobileGuiEnabled);
+    minimap.setMobileLayout(mobileGuiEnabled && phoneHostStatus !== 'CONNECTED');
   };
 
   const returnToTitleScreen = (targetScene: LobbySceneId = 'showcase'): void => {
@@ -492,11 +489,18 @@ export function bootGame(): void {
       }
       activeVehicle.setEnvironmentNightFactor(cycleState.nightGlowFactor);
 
+      const isAdmin = camera.isAdminMode();
+      const simPaused =
+        screenMode !== 'playing' ||
+        hud.isSettingsOpen() ||
+        hud.isChangelogOpen() ||
+        isAdmin ||
+        minimap.isExpanded();
+
+      activeVehicle.setAudioPaused(simPaused);
       activeVehicle.update(dt, alpha);
-      worldManager.update(dt, camera.camera.position);
 
       const camTarget = activeVehicle.getCameraTarget();
-      const isAdmin = camera.isAdminMode();
 
       if (screenMode === 'title') {
         const alpinePoses = worldManager.getAlpinePoses();
@@ -508,7 +512,7 @@ export function bootGame(): void {
         );
         scene.updateShadowFocus(camTarget.position);
       } else if (isAdmin) {
-        const freezeFly = minimap.isExpanded() || hud.isSettingsOpen();
+        const freezeFly = minimap.isExpanded() || hud.isSettingsOpen() || hud.isChangelogOpen();
         camera.updateAdminFreeCam(
           freezeFly ? IDLE_FREECAM_INPUT : input.getFreeCamState(),
           dt,
@@ -519,14 +523,9 @@ export function bootGame(): void {
         scene.updateShadowFocus(camTarget.position);
       }
 
+      worldManager.update(dt, camera.camera.position);
+
       const phys = activeVehicle.getPhysicsState();
-      const simPaused =
-        screenMode !== 'playing' ||
-        hud.isSettingsOpen() ||
-        hud.isChangelogOpen() ||
-        isAdmin ||
-        minimap.isExpanded();
-      activeVehicle.setAudioPaused(simPaused);
       driftEffects.update(
         phys,
         activeVehicle.config,
@@ -691,8 +690,11 @@ export function bootGame(): void {
     },
   };
 
-  // Clean shutdown on HMR or page unload
-  window.addEventListener('beforeunload', () => {
+  // Clean shutdown on HMR or page unload (including iOS Safari pagehide)
+  let cleanedUp = false;
+  const cleanup = (): void => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     phoneHost.dispose();
     engine.dispose();
     driftEffects.dispose();
@@ -703,5 +705,7 @@ export function bootGame(): void {
     input.dispose();
     hud.dispose();
     scene.dispose();
-  });
+  };
+  window.addEventListener('beforeunload', cleanup);
+  window.addEventListener('pagehide', cleanup);
 }

@@ -113,6 +113,34 @@ export class EngineAudio {
     return this.mode;
   }
 
+  private static sharedCtx: AudioContext | null = null;
+
+  private static getSharedAudioContext(): AudioContext | null {
+    if (EngineAudio.sharedCtx && EngineAudio.sharedCtx.state !== 'closed') {
+      return EngineAudio.sharedCtx;
+    }
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
+    EngineAudio.sharedCtx = new AudioCtx();
+    return EngineAudio.sharedCtx;
+  }
+
+  private readonly handleVisibilityChange = (): void => {
+    if (!this.ctx || this.disposed) return;
+    if (document.hidden) {
+      if (this.ctx.state === 'running') {
+        void this.ctx.suspend().catch(() => {});
+      }
+    } else if (this.initialized && !this.paused) {
+      const state: string = this.ctx.state;
+      if (state === 'suspended' || state === 'interrupted') {
+        void this.ctx.resume().catch(() => {});
+      }
+    }
+  };
+
   public isMuted(): boolean {
     return this.muted;
   }
@@ -126,14 +154,18 @@ export class EngineAudio {
     this.applyMasterGain();
   }
 
-  /** Silences tire screech immediately while paused (Settings / Title / Admin Free-Cam). */
+  /** Silences all continuous loops immediately while paused (Settings / Title / Admin Free-Cam). */
   public setPaused(paused: boolean): void {
     if (this.paused === paused) return;
     this.paused = paused;
     if (paused && this.ctx && this.ctx.state === 'running') {
       const now = this.ctx.currentTime;
+      this.engineGain?.gain.setTargetAtTime(0, now, 0.025);
+      this.turboGain?.gain.setTargetAtTime(0, now, 0.025);
+      this.windGain?.gain.setTargetAtTime(0, now, 0.025);
       this.driftGain?.gain.setTargetAtTime(0, now, 0.015);
       this.driftHarmonicGain?.gain.setTargetAtTime(0, now, 0.015);
+      this.driftLfoGain?.gain.setTargetAtTime(0, now, 0.015);
     }
   }
 
@@ -143,7 +175,7 @@ export class EngineAudio {
   }
 
   /**
-   * Unlocks the browser AudioContext on the first user gesture, starts the
+   * Unlocks the shared browser AudioContext on the first user gesture, starts the
    * procedural fallback immediately for zero-latency feedback, and attempts
    * to load configured `.wav`/`.mp3` engine samples asynchronously.
    */
@@ -151,17 +183,15 @@ export class EngineAudio {
     if (this.disposed) return;
 
     if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) {
-        return;
-      }
-      this.ctx = new AudioCtx();
+      const shared = EngineAudio.getSharedAudioContext();
+      if (!shared) return;
+      this.ctx = shared;
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
     }
 
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    const state: string = this.ctx.state;
+    if (state === 'suspended' || state === 'interrupted') {
+      void this.ctx.resume().catch(() => {});
     }
 
     if (!this.initialized) {
@@ -174,10 +204,17 @@ export class EngineAudio {
 
   /** Updates engine pitch, crossfades, filter load, turbo, backfire, wind, and drift audio. */
   public update(telemetry: Readonly<EngineAudioTelemetry>, dt: number): void {
-    if (!this.ctx || !this.engineFilter || !this.engineGain || this.ctx.state !== 'running') {
+    if (
+      this.paused ||
+      !this.ctx ||
+      !this.engineFilter ||
+      !this.engineGain ||
+      this.ctx.state !== 'running'
+    ) {
       return;
     }
 
+    const safeDt = Math.min(Math.max(dt, 0), 0.05);
     const now = this.ctx.currentTime;
     const maxRpm = Math.max(telemetry.maxRpm, 1000);
     const rpm = Math.max(telemetry.rpm, 400);
@@ -186,7 +223,7 @@ export class EngineAudio {
     const throttle = this.clamp(telemetry.throttle, 0, 1);
 
     // Smooth throttle load for natural filter sweep between on-load & coasting
-    this.smoothedLoad += (throttle - this.smoothedLoad) * (1 - Math.exp(-12 * dt));
+    this.smoothedLoad += (throttle - this.smoothedLoad) * (1 - Math.exp(-12 * safeDt));
 
     // On-load (bright, open) vs Off-load (darker, muffled coasting) low-pass modulation
     const offLoadCutoff = 520 + rpmNorm * 1350;
@@ -207,11 +244,11 @@ export class EngineAudio {
 
     // Turbo spool & BOV flutter on gear shifts
     if (this.config.hasTurbo) {
-      this.updateTurbo(rpmNorm, throttle, telemetry.gearChanged, dt, now);
+      this.updateTurbo(rpmNorm, throttle, telemetry.gearChanged, safeDt, now);
     }
 
     // Exhaust backfire / overrun pops on abrupt throttle lift above 65% redline
-    this.updateExhaustBackfire(rpmRatio, throttle, dt, now);
+    this.updateExhaustBackfire(rpmRatio, throttle, safeDt, now);
 
     // Multi-band resonant tire screech modulated smoothly by drift angle & speed
     this.updateDriftAudio(telemetry.isDrifting, telemetry.driftAngle, telemetry.speed, now);
@@ -223,9 +260,11 @@ export class EngineAudio {
   /**
    * Stops, disconnects, and releases every Web Audio node cleanly
    * so vehicle switching never leaks audio resources or overlapping loops.
+   * Leaves the shared AudioContext alive to avoid exhausting iOS Safari's context limit.
    */
   public dispose(): void {
     this.disposed = true;
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     this.stopFallbackSynth();
     this.stopSampleLayers();
@@ -279,16 +318,7 @@ export class EngineAudio {
 
     this.noiseBuffer = null;
     this.bovBuffer = null;
-
-    if (this.ctx) {
-      const ctxToClose = this.ctx;
-      this.ctx = null;
-      if (ctxToClose.state !== 'closed') {
-        void ctxToClose.close().catch(() => {
-          // Ignore close errors if context was already torn down
-        });
-      }
-    }
+    this.ctx = null;
 
     this.initialized = false;
     this.mode = 'locked';
