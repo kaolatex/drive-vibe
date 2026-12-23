@@ -37,8 +37,19 @@ export const ALPINE_TEX_PATHS = {
   pebbleRough: '/textures/alpine/pebble_rough.jpg',
 } as const;
 
+export const ALPINE_MODEL_PATHS = {
+  spruceHero: '/assets/models/alpine/spruce_hero.glb',
+  spruceFar: '/assets/models/alpine/spruce_far.glb',
+  chaletA: '/assets/models/alpine/chalet_a.glb',
+  chaletB: '/assets/models/alpine/chalet_b.glb',
+  boulderA: '/assets/models/alpine/boulder_a.glb',
+  boulderB: '/assets/models/alpine/boulder_b.glb',
+  fenceSegment: '/assets/models/alpine/fence_segment.glb',
+} as const;
+
 export const ALPINE_ASSETS = {
   hdriPath: '/hdri/alpine_day.hdr',
+  models: ALPINE_MODEL_PATHS,
 } as const;
 
 export type AlpineZone =

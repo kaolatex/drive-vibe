@@ -3,6 +3,13 @@ import { SUMMIT_TUNNEL_SPEC } from './AlpineValleyLayout';
 import { fbm2D } from './noise';
 import { ALPINE_TEX_PATHS, ALPINE_VALLEY_CONFIG } from './types';
 
+export interface FoliageHeightRange {
+  /** Lowest foliage vertex Y in local/baked model space (default: 0.69) */
+  minY?: number;
+  /** Highest crown tip vertex Y in local/baked model space (default: 12.2) */
+  maxY?: number;
+}
+
 export interface AlpineMaterialBundle {
   terrainMat: THREE.MeshStandardMaterial;
   roadMat: THREE.MeshStandardMaterial;
@@ -34,6 +41,8 @@ export interface AlpineMaterialBundle {
   updateTime: (elapsedSec: number) => void;
   /** Zero-GC sync of active sun vector & color into foliage backlight rim & aerial perspective shaders. */
   syncSunLighting: (sunDir: THREE.Vector3, sunColorHex: number) => void;
+  /** Attaches live sun-synced Vertical AO + Sun Rim/Backlight shader to any external `.glb` foliage material. */
+  applyFoliageShader: (mat: THREE.MeshStandardMaterial, heightRange?: FoliageHeightRange) => void;
   dispose: () => void;
 }
 
@@ -972,22 +981,31 @@ function createOnBeforeCompileTerrainMaterial(
  * 1. Vertical Ambient Occlusion (darker shaded interior/lower boughs -> sunlit upper crown)
  * 2. Subtle Sun Rim / Backlight translucency when viewing foliage toward low morning/sunset sun
  */
-function attachFoliageAoAndRimShader(
+export function attachFoliageAoAndRimShader(
   mat: THREE.MeshStandardMaterial,
   sunUniforms: {
     uSunDir: { value: THREE.Vector3 };
     uSunColor: { value: THREE.Color };
   },
+  heightRange: FoliageHeightRange = {},
 ): void {
+  const minY = heightRange.minY ?? 0.69;
+  const maxY = heightRange.maxY ?? 12.2;
+  const invSpan = 1.0 / Math.max(maxY - minY, 0.25);
+
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uSunDir = sunUniforms.uSunDir;
     shader.uniforms.uSunColor = sunUniforms.uSunColor;
+    shader.uniforms.uFoliageMinY = { value: minY };
+    shader.uniforms.uFoliageInvSpan = { value: invSpan };
 
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         /* glsl */ `
         #include <common>
+        uniform float uFoliageMinY;
+        uniform float uFoliageInvSpan;
         varying float vFoliageHeight;
         varying vec3 vFoliageWorldPos;
         `,
@@ -996,7 +1014,7 @@ function attachFoliageAoAndRimShader(
         '#include <begin_vertex>',
         /* glsl */ `
         #include <begin_vertex>
-        vFoliageHeight = clamp( ( position.y - 0.69 ) / 11.51, 0.0, 1.0 );
+        vFoliageHeight = clamp( ( position.y - uFoliageMinY ) * uFoliageInvSpan, 0.0, 1.0 );
         `,
       )
       .replace(
@@ -1446,6 +1464,9 @@ export function createAlpineMaterialBundle(maxAnisotropy: number): AlpineMateria
     syncSunLighting: (sunDir: THREE.Vector3, sunColorHex: number) => {
       sunUniforms.uSunDir.value.copy(sunDir).normalize();
       sunUniforms.uSunColor.value.setHex(sunColorHex);
+    },
+    applyFoliageShader: (mat: THREE.MeshStandardMaterial, heightRange?: FoliageHeightRange) => {
+      attachFoliageAoAndRimShader(mat, sunUniforms, heightRange);
     },
     dispose: () => {
       disposed = true;
