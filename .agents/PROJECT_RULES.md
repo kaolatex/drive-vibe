@@ -15,7 +15,7 @@
 ## 2. 3D Coordinate, Scale & Asset Hygiene (มาตรฐาน 3D และไฟล์โปรเจกต์)
 - **Unit & Axis (Verified from code):** `1 unit = 1 meter`, `Y-up`, `+X = Right`, **แกนด้านหน้ารถ = `-Z`** (heading `0` หันไปทาง `-Z`, `+heading` / `+steerAngle` เลี้ยวซ้าย CCW รอบ `+Y`), ล้อแตะพื้น `y = 0`
 - **3D Asset Spec:** โมเดลรถ `.glb` ต้องบีบอัด Draco (พร้อมตั้งเป้าไฟล์ ≤ 15 MB), คุมขนาด Texture สำหรับมือถือ/iPad (`<= 1024–2048px`, WebP/JPEG/KTX2), แยก Pivot/Node ล้อ (`fl`, `fr`, `rl`, `rr`) และไฟหน้า/ไฟท้ายชัดเจน
-- **`public/` Hygiene (Cloudflare 25 MiB Limit):** **ห้ามวางไฟล์ดิบหรือไฟล์ขนาดใหญ่เกิน 25 MiB** (`.zip`, `.rar`, `.blend`, `.psd`, backup ฯลฯ) ไว้ใน `public/` โดยเด็ดขาด เพราะ Vite จะคัดลอกเข้า `dist/` ทั้งหมดและทำให้ Cloudflare Pages Deploy ล้มเหลว *(หมายเหตุ: ปัจจุบันพบไฟล์ค้าง `public/assets/models/env/tropical-coconut-palm-3d-model-free.zip` ขนาด 114.52 MB ต้องย้ายออกนอก `public/` หรือลบออกจาก `dist/` ก่อน deploy)*
+- **`public/` Hygiene (Cloudflare 25 MiB Limit):** **ห้ามวางไฟล์ดิบหรือไฟล์ขนาดใหญ่เกิน 25 MiB** (`.zip`, `.rar`, `.blend`, `.psd`, backup ฯลฯ) ไว้ใน `public/` โดยเด็ดขาด เพราะ Vite จะคัดลอกเข้า `dist/` ทั้งหมดและทำให้ Cloudflare Pages Deploy ล้มเหลว *(ไฟล์ดิบทั้งหมดต้องเก็บไว้ในโฟลเดอร์ `raw_assets/` นอก `public/` ซึ่งอยู่ใน `.gitignore` แล้ว — ปัจจุบัน `public/` สะอาด ไม่มีไฟล์เกิน 15 MB หรือไฟล์ archive ค้าง)*
 
 ## 3. Multi-Vehicle & Multi-Map Contract (รองรับหลายคัน & หลายแมพ)
 - **Never Assume 4 Wheels:** ฟิสิกส์ กล้อง ควันยาง รอยยาง ไฟหน้า และเสียง ต้องอิงจาก `VehicleConfig` (`wheel config`, `maxLeanAngleDeg`, `driveType`, `driftProfile`) เสมอ รองรับทั้งรถยนต์ 4 ล้อ (`S15 SPEC-R`, `R35 NISMO`) และมอเตอร์ไซค์ 2 ล้อ (`BMW S1000RR`) ห้ามเขียน `if (id === '...')` hardcode ชื่อรถ

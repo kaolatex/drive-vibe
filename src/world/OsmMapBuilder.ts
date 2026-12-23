@@ -105,6 +105,32 @@ interface RibbonBuffers {
   indices: number[];
 }
 
+interface RoadCoreSegment {
+  readonly ax: number;
+  readonly az: number;
+  readonly bx: number;
+  readonly bz: number;
+  readonly halfWidth: number;
+}
+
+interface RoadCoreSpatialIndex {
+  readonly cellSize: number;
+  readonly buckets: Map<string, RoadCoreSegment[]>;
+}
+
+// Subtle Thai coastal building facade tint palette (luminance 0.87–1.00) applied via `InstancedMesh.setColorAt`
+// for anti-repetition across procedural shophouse rows at zero extra draw calls
+const COASTAL_BUILDING_TINT_PALETTE: readonly number[] = [
+  0xffffff, // Clean sunlit plaster
+  0xf7efe4, // Warm Bangsaen cream
+  0xeee7dc, // Aged stucco sand
+  0xe7ecef, // Soft sea-breeze pastel mist
+  0xf4eae2, // Subtle coral-blush plaster
+  0xeae7df, // Weathered concrete warm grey
+  0xf2ecdf, // Pale coastal butter cream
+  0xe4ece8, // Faint tropical mint wash
+];
+
 const ENV_MODEL_PATHS = {
   palmTree: '/assets/models/env/palm-tree.glb',
   streetLamp: '/assets/models/env/street-lamp.glb',
@@ -163,7 +189,7 @@ const MAX_STREETLAMP_INSTANCES = 1800;
 const MAX_PALM_INSTANCES = 2200;
 const MAX_UMBRELLA_INSTANCES = 2400;
 const ROAD_GRID_CELL = 5;
-const ROAD_CORE_CELL = 3;
+const ROAD_CORE_BUCKET_CELL = 16;
 
 /**
  * Pure OSM Base Geometry + External `.glb` Instancing World Builder.
@@ -490,38 +516,85 @@ export class OsmMapBuilder {
     return grid.has(`${Math.round(x / ROAD_GRID_CELL)},${Math.round(z / ROAD_GRID_CELL)}`);
   }
 
-  private static buildRoadCoreGrid(roads: readonly OsmRoad[]): Set<string> {
-    const core = new Set<string>();
+  private static buildRoadCoreGrid(roads: readonly OsmRoad[]): RoadCoreSpatialIndex {
+    const cellSize = ROAD_CORE_BUCKET_CELL;
+    const buckets = new Map<string, RoadCoreSegment[]>();
+    // Conservative query margin padded into bucket AABBs so single-cell lookup covers any extraMargin <= 2.0 m
+    const indexMargin = 2.0;
+
     for (const road of roads) {
       if (road.points.length < 2) continue;
-      const coreRadius = Math.max(road.width * 0.5 - 0.35, 1.4);
-      const cellPad = Math.ceil(coreRadius / ROAD_CORE_CELL);
+      const halfWidth = Math.max(road.width * 0.5, 2.0);
+      const pad = halfWidth + indexMargin;
 
       for (let i = 0; i < road.points.length - 1; i++) {
         const a = road.points[i];
         const b = road.points[i + 1];
-        const dx = b[0] - a[0];
-        const dz = b[1] - a[1];
-        const len = Math.hypot(dx, dz);
-        const steps = Math.max(1, Math.ceil(len / ROAD_CORE_CELL));
+        const seg: RoadCoreSegment = {
+          ax: a[0],
+          az: a[1],
+          bx: b[0],
+          bz: b[1],
+          halfWidth,
+        };
 
-        for (let s = 0; s <= steps; s++) {
-          const t = s / steps;
-          const cx = Math.round((a[0] + dx * t) / ROAD_CORE_CELL);
-          const cz = Math.round((a[1] + dz * t) / ROAD_CORE_CELL);
-          for (let ox = -cellPad; ox <= cellPad; ox++) {
-            for (let oz = -cellPad; oz <= cellPad; oz++) {
-              core.add(`${cx + ox},${cz + oz}`);
+        const minCx = Math.floor((Math.min(a[0], b[0]) - pad) / cellSize);
+        const maxCx = Math.floor((Math.max(a[0], b[0]) + pad) / cellSize);
+        const minCz = Math.floor((Math.min(a[1], b[1]) - pad) / cellSize);
+        const maxCz = Math.floor((Math.max(a[1], b[1]) + pad) / cellSize);
+
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          for (let cz = minCz; cz <= maxCz; cz++) {
+            const key = `${cx},${cz}`;
+            let list = buckets.get(key);
+            if (!list) {
+              list = [];
+              buckets.set(key, list);
             }
+            list.push(seg);
           }
         }
       }
     }
-    return core;
+
+    return { cellSize, buckets };
   }
 
-  private static isPointOnRoadCore(grid: Set<string>, x: number, z: number): boolean {
-    return grid.has(`${Math.round(x / ROAD_CORE_CELL)},${Math.round(z / ROAD_CORE_CELL)}`);
+  /**
+   * Exact perpendicular Euclidean distance check against all OSM road carriageway segments
+   * in the spatial bucket. Prevents coarse-grid sidewalk bleed (which previously culled 96%
+   * of streetlamps) while keeping carriageways, intersections, and roundabouts 100% clear.
+   */
+  private static isPointOnRoadCore(
+    index: RoadCoreSpatialIndex,
+    x: number,
+    z: number,
+    extraMargin = 0.15,
+  ): boolean {
+    const cx = Math.floor(x / index.cellSize);
+    const cz = Math.floor(z / index.cellSize);
+    const segments = index.buckets.get(`${cx},${cz}`);
+    if (!segments) return false;
+
+    for (let i = 0; i < segments.length; i++) {
+      const s = segments[i];
+      const vx = s.bx - s.ax;
+      const vz = s.bz - s.az;
+      const lenSq = vx * vx + vz * vz;
+      let t = 0;
+      if (lenSq > 1e-6) {
+        t = ((x - s.ax) * vx + (z - s.az) * vz) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      const dx = x - (s.ax + vx * t);
+      const dz = z - (s.az + vz * t);
+      const limit = s.halfWidth + extraMargin;
+      if (dx * dx + dz * dz < limit * limit) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static isBeachfrontPaverRoad(road: OsmRoad): boolean {
@@ -587,13 +660,14 @@ export class OsmMapBuilder {
     roads: readonly OsmRoad[],
     localCoast: readonly [number, number][],
     roundabout: { x: number; z: number } | null,
-    roadCoreGrid: Set<string>,
+    roadCoreGrid: RoadCoreSpatialIndex,
     matSet: WorldMaterialSet,
     group: THREE.Group,
     geometries: THREE.BufferGeometry[],
   ): number {
     const variantCount = matSet.shophouseVariants.length;
     const buckets: THREE.Matrix4[][] = Array.from({ length: variantCount }, () => []);
+    const bucketTints: number[][] = Array.from({ length: variantCount }, () => []);
     const occupiedCells = new Set<string>();
 
     const pos = new THREE.Vector3();
@@ -625,16 +699,19 @@ export class OsmMapBuilder {
     ): boolean => {
       const cos = Math.cos(rotY);
       const sin = Math.sin(rotY);
-      const hw = w * 0.44;
-      const hd = d * 0.44;
-      if (this.isPointOnRoadCore(roadCoreGrid, bx, bz)) return true;
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
+      const hw = w * 0.46;
+      const hd = d * 0.46;
+      const buildingRoadMargin = 0.35;
+      if (this.isPointOnRoadCore(roadCoreGrid, bx, bz, buildingRoadMargin)) return true;
+      // Check all 4 corners + 4 edge midpoints so wide facades never intrude into angled streets
+      for (const sx of [-1, 0, 1]) {
+        for (const sz of [-1, 0, 1]) {
+          if (sx === 0 && sz === 0) continue;
           const lx = sx * hw;
           const lz = sz * hd;
           const wx = bx + lx * cos + lz * sin;
           const wz = bz - lx * sin + lz * cos;
-          if (this.isPointOnRoadCore(roadCoreGrid, wx, wz)) return true;
+          if (this.isPointOnRoadCore(roadCoreGrid, wx, wz, buildingRoadMargin)) return true;
         }
       }
       return false;
@@ -654,6 +731,13 @@ export class OsmMapBuilder {
       scale.set(w, h, d);
       const idx = Math.abs(Math.floor(variantSeed)) % variantCount;
       buckets[idx].push(new THREE.Matrix4().compose(pos, quat, scale));
+      const tintIdx = Math.floor(
+        this.hash2D(x * 0.41 + variantSeed * 1.7, z * 0.59 - idx * 3.1) *
+          COASTAL_BUILDING_TINT_PALETTE.length,
+      );
+      bucketTints[idx].push(
+        COASTAL_BUILDING_TINT_PALETTE[tintIdx % COASTAL_BUILDING_TINT_PALETTE.length],
+      );
     };
 
     // --- Layer 1: Real OSM Building Footprints (including amenity/shop/tourism polygons) ---
@@ -661,7 +745,7 @@ export class OsmMapBuilder {
       const coastX = this.sampleCoastXAtZ(localCoast, b.z);
       if (b.x < coastX + 18) continue;
       if (roundabout && Math.hypot(b.x - roundabout.x, b.z - roundabout.z) < 26) continue;
-      if (this.isPointOnRoadCore(roadCoreGrid, b.x, b.z)) continue;
+      if (this.isPointOnRoadCore(roadCoreGrid, b.x, b.z, 0.35)) continue;
 
       markOccupied(b.x, b.z, Math.max(b.w, b.d) * 0.42);
       const seed =
@@ -731,8 +815,8 @@ export class OsmMapBuilder {
       maxDistFromOrigin = Infinity,
     ): void => {
       if (road.points.length < 2) return;
-      const SIDEWALK_SETBACK = 3.2; // Clean pedestrian sidewalk between road edge and shopfront
-      const halfRoadW = road.id === 154652978 ? Math.max(road.width * 0.5, 5.5) : road.width * 0.5;
+      // Real OSM road width (Wonnapha `154652978` = 9.5 m -> halfRoadW = 4.75 m, synced with Slice & Frontage)
+      const halfRoadW = Math.max(road.width * 0.5, 2.0);
       const sides = sideMode === 'both' ? [1, -1] : [1];
 
       for (const sideSign of sides) {
@@ -776,15 +860,18 @@ export class OsmMapBuilder {
               if (h3 > 0.12) {
                 const w = 9.2 + h1 * 4.4;
                 const depth = 8.4 + h2 * 3.4;
-                // 1–3 story Bangsaen coastal shophouse / cafe / boutique hotel heights
+                // Real-world Thai coastal shophouse scale (1F: 3.6–4.4 m, 2F: 6.8–7.8 m, 3F: 10.0–11.4 m)
                 const height =
                   h3 < 0.34
-                    ? 4.6 + h1 * 1.0 // 1-story beach cafe / stall
+                    ? 3.6 + h1 * 0.8 // 1-story beach cafe / stall
                     : h3 < 0.78
-                      ? 7.6 + h2 * 1.6 // 2-story coastal shophouse
-                      : 10.6 + h1 * 2.2; // 3-story shophouse / guest house
+                      ? 6.8 + h2 * 1.0 // 2-story coastal shophouse
+                      : 10.0 + h1 * 1.4; // 3-story shophouse / guest house
 
-                const centerOffset = halfRoadW + SIDEWALK_SETBACK + depth * 0.5;
+                // Deterministic sidewalk setback (2.8–4.8 m) breaks robotic straight-line frontage
+                const hSetback = this.hash2D(rx * 0.89 - sideSign * 11, rz * 1.13 + sideSign * 5);
+                const sidewalkSetback = 2.8 + hSetback * 2.0;
+                const centerOffset = halfRoadW + sidewalkSetback + depth * 0.5;
                 const bx = rx + nx * centerOffset;
                 const bz = rz + nz * centerOffset;
 
@@ -806,7 +893,7 @@ export class OsmMapBuilder {
                   !footprintHitsRoad(bx, bz, w, depth, rotY)
                 ) {
                   markOccupied(bx, bz, Math.min(w, depth) * 0.44);
-                  const variant = height > 10.2 ? 2 + (h2 > 0.5 ? 1 : 0) : Math.floor(h2 * 4);
+                  const variant = height > 9.8 ? 2 + (h2 > 0.5 ? 1 : 0) : Math.floor(h2 * 4);
                   pushBuilding(bx, bz, w, height, depth, rotY, variant);
                 }
               }
@@ -859,9 +946,11 @@ export class OsmMapBuilder {
     unitBoxGeo.translate(0, 0.5, 0);
     geometries.push(unitBoxGeo);
 
+    const scratchTint = new THREE.Color();
     let totalBuildings = 0;
     for (let v = 0; v < variantCount; v++) {
       const matrices = buckets[v];
+      const tints = bucketTints[v];
       if (matrices.length === 0) continue;
       const inst = new THREE.InstancedMesh(
         unitBoxGeo,
@@ -873,8 +962,11 @@ export class OsmMapBuilder {
       inst.receiveShadow = true;
       for (let i = 0; i < matrices.length; i++) {
         inst.setMatrixAt(i, matrices[i]);
+        scratchTint.setHex(tints[i]);
+        inst.setColorAt(i, scratchTint);
       }
       inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
       group.add(inst);
       totalBuildings += matrices.length;
@@ -892,7 +984,7 @@ export class OsmMapBuilder {
     roads: readonly OsmRoad[],
     localCoast: readonly [number, number][],
     roundabout: { x: number; z: number } | null,
-    roadCoreGrid: Set<string>,
+    roadCoreGrid: RoadCoreSpatialIndex,
     mountExternalGlb: (
       name: string,
       glbUrl: string,
@@ -973,8 +1065,8 @@ export class OsmMapBuilder {
             d += spacing;
             continue;
           }
-          // Never place a streetlight inside another road's carriageway / intersection
-          if (this.isPointOnRoadCore(roadCoreGrid, px, pz)) {
+          // Never place a streetlight inside any road's carriageway / intersection (+0.15 m curb safety)
+          if (this.isPointOnRoadCore(roadCoreGrid, px, pz, 0.15)) {
             d += spacing;
             continue;
           }
@@ -1078,8 +1170,7 @@ export class OsmMapBuilder {
       if (beachRoad.points.length < 2) continue;
       const isUpperBangsaen = beachRoad.id === 36817678;
       const ROADSIDE_PALM_SPACING = isUpperBangsaen ? 5.6 : 15.5;
-      const halfRoadW =
-        beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
+      const halfRoadW = Math.max(beachRoad.width * 0.5, 2.0);
       let accum = isUpperBangsaen ? 3.0 : 9.0;
 
       for (let i = 0; i < beachRoad.points.length - 1; i++) {
@@ -1328,8 +1419,7 @@ export class OsmMapBuilder {
     for (const beachRoad of beachfrontRoads) {
       if (beachRoad.points.length < 2 || matrices.length >= MAX_UMBRELLA_INSTANCES) continue;
       const isUpperBangsaen = beachRoad.id === 36817678;
-      const halfRoadW =
-        beachRoad.id === 154652978 ? Math.max(beachRoad.width * 0.5, 5.5) : beachRoad.width * 0.5;
+      const halfRoadW = Math.max(beachRoad.width * 0.5, 2.0);
       let totalAlong = 0;
       let accum = 4.0;
 
@@ -1480,8 +1570,7 @@ export class OsmMapBuilder {
       if (road.points.length < 2) continue;
 
       const y = ROAD_Y_BY_TYPE[road.type] ?? -0.013;
-      const halfW =
-        road.id === 154652978 ? Math.max(road.width * 0.5, 5.5) : Math.max(road.width * 0.5, 2.0);
+      const halfW = Math.max(road.width * 0.5, 2.0);
 
       // Seaside red-grey brick promenade walkway + inland shop sidewalk along Bangsaen Sai 1 (Upper + Lower)
       if (road.id === 154652978 || road.id === 36817678) {

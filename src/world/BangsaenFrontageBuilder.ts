@@ -255,7 +255,7 @@ export class BangsaenFrontageBuilder {
     };
 
     if (wonnaphaPts.length >= 2) {
-      const halfRoadW = Math.max((wonnaphaRoad?.width ?? 9.5) * 0.5, 5.5);
+      const halfRoadW = (wonnaphaRoad?.width ?? 9.5) * 0.5;
       // Continuous 16m concrete shopfront apron on inland East side of Wonnapha road
       const inlandApronGeo = this.createOffsetRibbonGeo(
         wonnaphaPts,
@@ -278,16 +278,16 @@ export class BangsaenFrontageBuilder {
         const roadYaw = Math.atan2(ux, uz);
         const faceSeaYaw = Math.atan2(seaX, seaZ);
 
-        // Seaward concrete lookout seating bay (widens promenade smoothly over inner seawall edge)
+        // Seaward concrete lookout seating bay (embedded below -0.024 promenade -> top at +0.060)
         if (idx % 2 === 0) {
           const dx = x + seaX * (halfRoadW + 2.55);
           const dz = z + seaZ * (halfRoadW + 2.55);
-          pushBox(seasideDeckMatrices, dx, -0.015, dz, 3.2, 0.08, 7.6, roadYaw);
-          // Potted coastal planter flanking each seaside sitting bay
+          pushBox(seasideDeckMatrices, dx, -0.032, dz, 3.2, 0.092, 7.6, roadYaw);
+          // Potted coastal planter seated cleanly on deck top (+0.060, embedded 8mm)
           pushBox(
             pottedPlantMatrices,
             dx + ux * 3.1,
-            0.02,
+            0.052,
             dz + uz * 3.1,
             0.85,
             0.65,
@@ -297,7 +297,7 @@ export class BangsaenFrontageBuilder {
           pushBox(
             pottedPlantMatrices,
             dx - ux * 3.1,
-            0.02,
+            0.052,
             dz - uz * 3.1,
             0.85,
             0.65,
@@ -307,21 +307,22 @@ export class BangsaenFrontageBuilder {
         }
 
         // Inland shopfront sidewalk props ONLY south of the wide-open roundabout parking lot (dist >= 100 m)
+        // Seated flush/embedded below -0.024 Wonnapha inland shop apron (zero floating gap)
         if (_dist >= 100) {
           const inX = -seaX;
           const inZ = -seaZ;
           const sx = x + inX * (halfRoadW + 2.65);
           const sz = z + inZ * (halfRoadW + 2.65);
           if (idx % 2 === 0) {
-            pushBox(shopSignMatrices, sx, 0, sz, 0.72, 1.35, 0.14, faceSeaYaw);
+            pushBox(shopSignMatrices, sx, -0.032, sz, 0.72, 1.35, 0.14, faceSeaYaw);
           } else {
-            pushBox(pottedPlantMatrices, sx, 0, sz, 0.78, 0.58, 0.78, roadYaw);
+            pushBox(pottedPlantMatrices, sx, -0.032, sz, 0.78, 0.58, 0.78, roadYaw);
           }
           if (idx % 3 === 1) {
             pushBox(
               streetTableMatrices,
               x + inX * (halfRoadW + 3.45),
-              0,
+              -0.032,
               z + inZ * (halfRoadW + 3.45),
               1.1,
               0.74,
@@ -366,7 +367,8 @@ export class BangsaenFrontageBuilder {
             const stopZ = -bayDepth * 0.36;
             const sx = cx + midX * cos + stopZ * sin;
             const sz = cz - midX * sin + stopZ * cos;
-            pushBox(wheelStopMatrices, sx, 0, sz, 1.85, 0.13, 0.18, yaw);
+            // Seated slightly embedded below -0.025..-0.026 concrete parking apron (zero floating gap)
+            pushBox(wheelStopMatrices, sx, -0.034, sz, 1.85, 0.14, 0.18, yaw);
           }
           parkingBayCount++;
         }
@@ -429,11 +431,11 @@ export class BangsaenFrontageBuilder {
     const eastYaw = 0.48;
     addCarBayRow(180.0, -61.0, eastYaw, 7, 2.65, 5.0);
     addMotoBayRow(196.0, -52.5, eastYaw, 7, 1.15, 2.3);
-    // Concrete curb along south edge of Block E (leaving wide open driveway at west side `x=162..172`!)
-    pushBox(curbBlockMatrices, 188.0, 0.04, -44.0, 18.0, 0.14, 0.28, eastYaw);
-    pushBox(shopSignMatrices, 191.5, 0, -45.5, 0.78, 1.45, 0.15, eastYaw);
-    pushBox(pottedPlantMatrices, 183.0, 0, -49.5, 0.85, 0.65, 0.85, eastYaw);
-    pushBox(streetTableMatrices, 195.0, 0, -46.5, 1.15, 0.74, 0.8, eastYaw);
+    // Concrete curb & frontage props seated flush/embedded into Block E apron (-0.026)
+    pushBox(curbBlockMatrices, 188.0, -0.034, -44.0, 18.0, 0.16, 0.28, eastYaw);
+    pushBox(shopSignMatrices, 191.5, -0.034, -45.5, 0.78, 1.45, 0.15, eastYaw);
+    pushBox(pottedPlantMatrices, 183.0, -0.034, -49.5, 0.85, 0.65, 0.85, eastYaw);
+    pushBox(streetTableMatrices, 195.0, -0.034, -46.5, 1.15, 0.74, 0.8, eastYaw);
 
     // --- Block N (North-East Storefront Parking Lot — 2 open driveways: Khao Sam Muk & BUU) ---
     // Aligned parallel to BUU north approach (`154463462`, angle ~0.49 rad)
@@ -444,8 +446,9 @@ export class BangsaenFrontageBuilder {
     // Dedicated Motorcycle bay row near the NW shopfront corner
     addMotoBayRow(119.5, -135.5, northYaw + Math.PI, 8, 1.15, 2.3);
     // Raised concrete storefront walkway & curb along the northern shophouse edge (`1288218336`/`964170540`)
-    const northWalkGeo = trackGeo(new THREE.BoxGeometry(44, 0.12, 3.0));
-    northWalkGeo.translate(0, 0.04, 0);
+    // Bottom at -0.034 (embedded into Block N -0.026 apron), top surface at +0.096
+    const northWalkGeo = trackGeo(new THREE.BoxGeometry(44, 0.13, 3.0));
+    northWalkGeo.translate(0, 0.031, 0);
     const northWalkMesh = new THREE.Mesh(northWalkGeo, walkPathMat);
     northWalkMesh.position.set(148.0, 0, -148.5);
     northWalkMesh.rotation.y = northYaw;
@@ -459,18 +462,18 @@ export class BangsaenFrontageBuilder {
       const wx = 148.0 + lx * cosN;
       const wz = -148.5 - lx * sinN;
       if (i % 2 === 0) {
-        pushBox(shopSignMatrices, wx, 0.1, wz, 0.8, 1.45, 0.15, northYaw);
+        pushBox(shopSignMatrices, wx, 0.088, wz, 0.8, 1.45, 0.15, northYaw);
       } else {
-        pushBox(pottedPlantMatrices, wx, 0.1, wz, 0.85, 0.65, 0.85, northYaw);
+        pushBox(pottedPlantMatrices, wx, 0.088, wz, 0.85, 0.65, 0.85, northYaw);
       }
       if (i === -1 || i === 2) {
-        pushBox(streetTableMatrices, wx + 1.2 * sinN, 0.1, wz + 1.2 * cosN, 1.1, 0.74, 0.8, northYaw);
+        pushBox(streetTableMatrices, wx + 1.2 * sinN, 0.088, wz + 1.2 * cosN, 1.1, 0.74, 0.8, northYaw);
       }
     }
 
-    // Perimeter concrete curbs around Block N parking lot (explicitly leaving 9m open driveway gaps!)
-    pushBox(curbBlockMatrices, 134.0, 0.04, -104.5, 16.0, 0.14, 0.28, northYaw);
-    pushBox(curbBlockMatrices, 198.0, 0.04, -134.0, 18.0, 0.14, 0.28, northYaw);
+    // Perimeter concrete curbs around Block N parking lot (seated into -0.026 apron, leaving 9m open driveways!)
+    pushBox(curbBlockMatrices, 134.0, -0.034, -104.5, 16.0, 0.16, 0.28, northYaw);
+    pushBox(curbBlockMatrices, 198.0, -0.034, -134.0, 18.0, 0.16, 0.28, northYaw);
 
     // =========================================================================
     // 7. FRAMED CURBED GREEN GARDEN / PALM PLANTER ISLANDS (green ONLY where intentional!)
@@ -482,10 +485,10 @@ export class BangsaenFrontageBuilder {
       d: number,
       yaw: number,
     ): void => {
-      // Concrete curb frame
-      pushBox(planterMatrices, x, -0.01, z, w, 0.24, d, yaw);
+      // Concrete curb frame embedded below -0.023..-0.026 plaza aprons (top at +0.226)
+      pushBox(planterMatrices, x, -0.034, z, w, 0.26, d, yaw);
       // Lush manicured coastal garden grass strictly INSIDE the concrete frame
-      pushBox(planterGrassMatrices, x, 0.18, z, Math.max(0.6, w - 0.55), 0.08, Math.max(0.6, d - 0.55), yaw);
+      pushBox(planterGrassMatrices, x, 0.17, z, Math.max(0.6, w - 0.55), 0.08, Math.max(0.6, d - 0.55), yaw);
     };
 
     // Island 1 (Block W): Framed coastal palm garden bed between Khao Sam Muk ramp & pedestrian walk link
@@ -498,15 +501,15 @@ export class BangsaenFrontageBuilder {
     // Island 5 (Block E): Framed corner planter near BUU approach
     addPlanterIsland(164.0, -72.0, 5.6, 4.8, 0.48);
 
-    // Decorative pedestrian safety bollards strictly along the Khao Sam Muk ramp curb (clear of walk mouth!)
+    // Decorative pedestrian safety bollards strictly along the Khao Sam Muk ramp curb (seated into Block W -0.023)
     for (let k = 0; k < 6; k++) {
       const t = k / 5;
       const bx = THREE.MathUtils.lerp(98.0, 89.8, t);
       const bz = THREE.MathUtils.lerp(-81.5, -101.5, t);
-      pushBox(bollardMatrices, bx, 0, bz, 0.16, 0.78, 0.16, 0);
+      pushBox(bollardMatrices, bx, -0.032, bz, 0.16, 0.81, 0.16, 0);
     }
 
-    // Storefront parking-lot & plaza light poles (kept completely outside the wide-open Block S lot!)
+    // Storefront parking-lot & plaza light poles (embedded into -0.023..-0.026 aprons, clear of Block S open lot)
     const plazaLampCoords: readonly [number, number][] = [
       [152.0, -24.0], // Outer SE perimeter beside 935172823 (clear of Block S open lot)
       [172.0, -54.5], // Block E storefront lot
@@ -517,8 +520,8 @@ export class BangsaenFrontageBuilder {
       [68.5, -75.0], // Block W seaward pedestrian edge
     ];
     for (const [lx, lz] of plazaLampCoords) {
-      pushBox(lampPoleMatrices, lx, 0, lz, 0.14, 5.4, 0.14, 0);
-      pushBox(lampHeadMatrices, lx, 5.35, lz, 0.56, 0.16, 0.28, 0.45);
+      pushBox(lampPoleMatrices, lx, -0.034, lz, 0.14, 5.44, 0.14, 0);
+      pushBox(lampHeadMatrices, lx, 5.36, lz, 0.56, 0.16, 0.28, 0.45);
     }
 
     // =========================================================================

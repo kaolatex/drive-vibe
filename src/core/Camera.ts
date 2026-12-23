@@ -24,15 +24,22 @@ export interface CameraTarget {
 
 const CAMERA_MODES: readonly CameraMode[] = ['chase', 'hood', 'orbit'];
 
-// Hero-framed Chase Camera constants (anchored in vehicle local polar frame = zero speed lag)
-const CHASE_BASE_DISTANCE = 5.05;
-const CHASE_HIGH_SPEED_DISTANCE = 5.2;
-const CHASE_BASE_HEIGHT = 1.78;
-const CHASE_HIGH_SPEED_HEIGHT = 1.62;
-const CHASE_BASE_FOV = 56;
+// Hero-framed Chase Camera constants for passenger cars (motorcycles override via `target.chaseDistance/chaseHeight`)
+// Anchored in vehicle local polar frame = zero speed lag; verified well below Alpine Pass 10.50m tunnel crown
+const CHASE_BASE_DISTANCE = 6.1;
+const CHASE_HIGH_SPEED_DISTANCE = 6.3;
+const CHASE_BASE_HEIGHT = 2.12;
+const CHASE_HIGH_SPEED_HEIGHT = 1.98;
+const CHASE_BASE_FOV = 60;
 const CHASE_MAX_FOV = 74;
 const CHASE_LOOK_AHEAD = 3.2;
 const CHASE_LOOK_HEIGHT = 0.96;
+
+// Real OSM Bangsaen Roundabout center (`bangsaen.json`) + seaward framing offset for Maps lobby aerial sweep
+const BANGSAEN_ROUNDABOUT_FALLBACK_X = 130.27;
+const BANGSAEN_ROUNDABOUT_FALLBACK_Z = -69.97;
+const ROUNDABOUT_LOBBY_BEACH_OFFSET_X = -16;
+const ROUNDABOUT_LOBBY_BEACH_OFFSET_Z = -6;
 
 // Hood, Orbit & Admin Free-Cam constants
 const HOOD_BASE_FOV = 65;
@@ -312,8 +319,10 @@ export class Camera {
         desiredFov = 52;
       } else {
         // Wide elevated aerial sweep centered over Bangsaen Roundabout & beachfront plazas
-        const centerX = landmarkPos ? landmarkPos.x - 16 : 114;
-        const centerZ = landmarkPos ? landmarkPos.z - 6 : -76;
+        const baseCenterX = landmarkPos ? landmarkPos.x : BANGSAEN_ROUNDABOUT_FALLBACK_X;
+        const baseCenterZ = landmarkPos ? landmarkPos.z : BANGSAEN_ROUNDABOUT_FALLBACK_Z;
+        const centerX = baseCenterX + ROUNDABOUT_LOBBY_BEACH_OFFSET_X;
+        const centerZ = baseCenterZ + ROUNDABOUT_LOBBY_BEACH_OFFSET_Z;
         const orbitAngle = -0.65 + Math.sin(this.titleClock * 0.14) * 0.42;
         const radius = 86;
         const height = 48 + Math.sin(this.titleClock * 0.19) * 4.5;

@@ -238,7 +238,8 @@ export class BangsaenVerticalSlice {
         scale.set(1, 1, 1);
         for (let k = 0; k < bollardCount; k++) {
           const dLat = THREE.MathUtils.lerp(startDist, endDist, k / (bollardCount - 1));
-          pos.set(p0[0] + seaX0 * dLat, 0, p0[1] + seaZ0 * dLat);
+          // Seated embedded below -0.022 Blue pedestrian plaza ribbon (zero floating gap)
+          pos.set(p0[0] + seaX0 * dLat, -0.032, p0[1] + seaZ0 * dLat);
           pedBollardMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
         }
 
@@ -292,24 +293,25 @@ export class BangsaenVerticalSlice {
             ];
 
             quat.setFromAxisAngle(yAxis, faceYaw);
+            // Grounded vertical steel corner poles embedded into -0.022 pedestrian ribbon up to canopy base `poleH`
             for (const lx of [-halfL, halfL]) {
               for (const lz of [-halfD, halfD]) {
                 const [wx, wz] = localToWorld(lx, lz);
-                pos.set(wx, 0, wz);
-                scale.set(1, poleH, 1);
+                pos.set(wx, -0.032, wz);
+                scale.set(1, poleH + 0.032, 1);
                 stallPoleMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
               }
             }
 
-            // 1) Grounded Thai Som Tum / seafood food cart counter resting flush on y = 0
+            // 1) Grounded Thai Som Tum / seafood food cart counter resting flush on -0.022 plaza
             const [cx, cz] = localToWorld(-halfL * 0.25, halfD * 0.34);
-            pos.set(cx, 0, cz);
+            pos.set(cx, -0.032, cz);
             scale.set(stallLen * 0.52, 0.88, 0.72);
             stallCounterMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
-            // 2) Ice Cooler Box (`ถังน้ำแข็ง` red or blue) seated directly beside food cart at y = 0
+            // 2) Ice Cooler Box (`ถังน้ำแข็ง` red or blue) seated directly beside food cart
             const [ix, iz] = localToWorld(halfL * 0.48, halfD * 0.34);
-            pos.set(ix, 0, iz);
+            pos.set(ix, -0.032, iz);
             scale.set(0.68, 0.56, 0.48);
             const coolerMat = new THREE.Matrix4().compose(pos, quat, scale);
             if ((idx + clusterIdx) % 2 === 0) stallCoolerRedMatrices.push(coolerMat);
@@ -317,14 +319,14 @@ export class BangsaenVerticalSlice {
 
             // 3) Grounded Folding Dining Table (`โต๊ะ`) & Plastic Stools (`เก้าอี้`) tucked cleanly under canopy
             const [tx, tz] = localToWorld(0.05, -halfD * 0.32);
-            pos.set(tx, 0, tz);
+            pos.set(tx, -0.032, tz);
             scale.set(1.22, 0.72, 0.72);
             stallTableMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
             for (const stoolOffX of [-0.42, 0.42]) {
               for (const stoolOffZ of [-0.52, 0.52]) {
                 const [stx, stz] = localToWorld(0.05 + stoolOffX, -halfD * 0.32 + stoolOffZ);
-                pos.set(stx, 0, stz);
+                pos.set(stx, -0.032, stz);
                 scale.set(0.32, 0.44, 0.32);
                 const stoolM = new THREE.Matrix4().compose(pos, quat, scale);
                 if ((idx + (stoolOffX > 0 ? 1 : 0)) % 2 === 0) stallStoolRedMatrices.push(stoolM);
@@ -354,19 +356,20 @@ export class BangsaenVerticalSlice {
           ? wonnaphaRoad.points
           : wonnaphaRoad.points.slice().reverse();
       wonnaphaSlicePts = this.clipPolylineByDistance(orderedWon, SLICE_LENGTH_METERS);
-      const halfRoadW = Math.max(wonnaphaRoad.width * 0.5, 5.5);
+      const halfRoadW = wonnaphaRoad.width * 0.5;
 
-      // 2A. Thai Black-and-White Roadside Curbs (leave East edge open along the wide-open roundabout parking lot dist < 100m!)
+      // 2A. Thai Black-and-White Roadside Curbs (base grounded at -0.030 below -0.024 promenade, height = 0.16 m)
+      // Leave East edge open along the wide-open roundabout parking lot (dist < 100 m)
       this.sampleAlong(wonnaphaSlicePts, 4.0, 14.0, (x, z, ux, uz, seaX, seaZ, dist) => {
         const rotY = Math.atan2(ux, uz);
         quat.setFromAxisAngle(yAxis, rotY);
         scale.set(1, 1, 1);
 
-        pos.set(x + seaX * (halfRoadW + 0.14), 0.05, z + seaZ * (halfRoadW + 0.14));
+        pos.set(x + seaX * (halfRoadW + 0.14), -0.03, z + seaZ * (halfRoadW + 0.14));
         curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
         if (dist >= 100) {
-          pos.set(x - seaX * (halfRoadW + 0.14), 0.05, z - seaZ * (halfRoadW + 0.14));
+          pos.set(x - seaX * (halfRoadW + 0.14), -0.03, z - seaZ * (halfRoadW + 0.14));
           curbMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
         }
       });
@@ -414,18 +417,18 @@ export class BangsaenVerticalSlice {
         }
       });
 
-      // 2C. Sea-Facing Concrete Promenade Benches & Coastal Bins along Wonnapha walkway
+      // 2C. Sea-Facing Concrete Promenade Benches & Coastal Bins along Wonnapha walkway (grounded into -0.024 promenade)
       this.sampleAlong(wonnaphaSlicePts, 24.0, 26.0, (x, z, _ux, _uz, seaX, seaZ, _dist, idx) => {
         const bx = x + seaX * (halfRoadW + 1.8);
         const bz = z + seaZ * (halfRoadW + 1.8);
         const faceSeaYaw = Math.atan2(seaX, seaZ);
-        pos.set(bx, 0, bz);
+        pos.set(bx, -0.032, bz);
         quat.setFromAxisAngle(yAxis, faceSeaYaw);
         scale.set(1, 1, 1);
         benchMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
 
         if (idx % 2 === 0) {
-          pos.set(bx - seaZ * 1.6, 0, bz + seaX * 1.6);
+          pos.set(bx - seaZ * 1.6, -0.032, bz + seaX * 1.6);
           binMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
         }
       });
@@ -460,7 +463,8 @@ export class BangsaenVerticalSlice {
     // PART 4: MOUNT ALL SHARED INSTANCED MESHES (Minimal Draw Calls for iPad!)
     // =========================================================================
     const curbTex = trackTex(this.createCurbTexture(maxAnisotropy));
-    const curbGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.14, 3.92));
+    const curbGeo = trackGeo(new THREE.BoxGeometry(0.28, 0.16, 3.92));
+    curbGeo.translate(0, 0.08, 0);
     const curbMat = trackMat(new THREE.MeshStandardMaterial({ map: curbTex, roughness: 0.85 }));
     this.mountInstanced('SliceThaiCurbs', curbGeo, curbMat, curbMatrices, group, false, true);
 
@@ -628,12 +632,13 @@ export class BangsaenVerticalSlice {
       signGroup.position.set(x, 0, z);
       signGroup.rotation.y = rotY;
 
-      // Twin side steel legs terminating cleanly at the bottom edge of the sign board (zero text obstruction!)
-      const legHeight = Math.max(0.5, y - h * 0.5 + 0.02);
+      // Twin side steel legs embedded below -0.024 sidewalk/promenade up to bottom edge of sign board
+      const legBaseY = -0.032;
+      const legHeight = Math.max(0.5, y - h * 0.5 + 0.02 - legBaseY);
       const legOffset = w * 0.34;
       for (const sx of [-legOffset, legOffset]) {
         const leg = new THREE.Mesh(poleGeo, poleMat);
-        leg.position.set(sx, 0, 0);
+        leg.position.set(sx, legBaseY, 0);
         leg.scale.set(1, legHeight, 1);
         signGroup.add(leg);
       }
@@ -695,7 +700,7 @@ export class BangsaenVerticalSlice {
 
     // Signs 3 & 4: Wonnapha Brick Paver entrance & mid-corridor speed limit
     if (wonnaphaSlicePts.length >= 2) {
-      const hwWon = Math.max((wonnaphaRoad?.width ?? 9.5) * 0.5, 5.5);
+      const hwWon = (wonnaphaRoad?.width ?? 9.5) * 0.5;
       const s1 = this.samplePointAtDistance(wonnaphaSlicePts, 28);
       if (s1) {
         mountSign(
@@ -1160,7 +1165,8 @@ export class BangsaenVerticalSlice {
     canvas.height = 32;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      const stripes = 4;
+      // 8 alternating stripes across 3.92 m curb block (~0.49 m/stripe, real Thai roadside curb cadence)
+      const stripes = 8;
       const w = canvas.width / stripes;
       for (let i = 0; i < stripes; i++) {
         ctx.fillStyle = i % 2 === 0 ? '#ebedf0' : '#23262b';

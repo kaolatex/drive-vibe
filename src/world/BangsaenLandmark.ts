@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  disposeNormalizedGlbParts,
+  loadNormalizedGlbParts,
+  type NormalizedGlbPart,
+} from './EnvAssetInstancer';
 
 export interface BuiltLandmark {
   group: THREE.Group;
@@ -10,7 +14,8 @@ const ROUNDABOUT_GLB_PATH = '/assets/models/env/bangsaen-roundabout.glb';
 
 /**
  * Loads the Blender-authored 360-degree Bangsaen Roundabout Landmark `.glb`
- * (`public/assets/models/env/bangsaen-roundabout.glb`) at the exact OSM roundabout center,
+ * (`public/assets/models/env/bangsaen-roundabout.glb`) via the shared Draco-capable
+ * `EnvAssetInstancer` pipeline at exact 1:1 metric scale and authored pivot,
  * falling back gracefully to a lightweight procedural monument if the `.glb` is absent.
  */
 export function mountBangsaenRoundaboutLandmark(
@@ -24,32 +29,10 @@ export function mountBangsaenRoundaboutLandmark(
   root.rotation.y = facingAngleRad;
 
   let activeContent: THREE.Object3D | null = null;
+  let loadedParts: NormalizedGlbPart[] | null = null;
   let fallbackCleanup: (() => void) | null = null;
   let disposed = false;
-
-  const disposeTree = (obj: THREE.Object3D): void => {
-    const geos = new Set<THREE.BufferGeometry>();
-    const mats = new Set<THREE.Material>();
-    const texs = new Set<THREE.Texture>();
-
-    obj.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        geos.add(child.geometry);
-        const list = Array.isArray(child.material) ? child.material : [child.material];
-        for (const m of list) {
-          if (!m) continue;
-          mats.add(m);
-          for (const v of Object.values(m)) {
-            if (v instanceof THREE.Texture) texs.add(v);
-          }
-        }
-      }
-    });
-
-    for (const t of texs) t.dispose();
-    for (const m of mats) m.dispose();
-    for (const g of geos) g.dispose();
-  };
+  const abortCtrl = new AbortController();
 
   const mountFallback = (): void => {
     if (disposed || activeContent) return;
@@ -59,64 +42,57 @@ export function mountBangsaenRoundaboutLandmark(
     root.add(built.group);
   };
 
-  // Load Blender-sculpted hero .glb asynchronously
-  void (async () => {
-    try {
-      const response = await fetch(ROUNDABOUT_GLB_PATH);
-      if (!response.ok) {
-        mountFallback();
-        return;
+  // Load Blender-sculpted hero .glb asynchronously via shared Draco + multi-material pipeline
+  void loadNormalizedGlbParts(ROUNDABOUT_GLB_PATH, 'unitBox', {
+    keepPoleOrigin: true,
+    preservePivotY: true,
+    keepRealScale: true,
+    maxTextureAnisotropy: 8,
+    signal: abortCtrl.signal,
+    isDisposed: () => disposed,
+    materialOverride: (_info, mat) => {
+      if (mat instanceof THREE.MeshStandardMaterial && mat.name === 'Mat_Uplight') {
+        mat.toneMapped = false;
       }
-      const contentType = response.headers.get('content-type') ?? '';
-      if (contentType.includes('text/html') || contentType.includes('application/json')) {
-        mountFallback();
-        return;
-      }
-      const arrayBuffer = await response.arrayBuffer();
-      if (disposed) return;
-      if (arrayBuffer.byteLength < 12) {
-        mountFallback();
-        return;
-      }
-
-      const loader = new GLTFLoader();
-      const gltf = await loader.parseAsync(arrayBuffer, '');
-      if (disposed) {
-        disposeTree(gltf.scene);
-        return;
-      }
-
-      const model = gltf.scene;
-      model.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          child.castShadow = true;
-          child.receiveShadow = true;
-          const mats = Array.isArray(child.material) ? child.material : [child.material];
-          for (const m of mats) {
-            if (m instanceof THREE.MeshStandardMaterial && m.name === 'Mat_Uplight') {
-              m.toneMapped = false;
-            }
-          }
-        }
-      });
-
-      activeContent = model;
-      root.add(model);
-    } catch {
-      mountFallback();
+      return mat;
+    },
+  }).then((parts) => {
+    if (disposed) {
+      if (parts) disposeNormalizedGlbParts(parts);
+      return;
     }
-  })();
+    if (!parts || parts.length === 0) {
+      mountFallback();
+      return;
+    }
+
+    const modelGroup = new THREE.Group();
+    modelGroup.name = 'BangsaenRoundaboutLandmark_GLB';
+    for (const part of parts) {
+      const mesh = new THREE.Mesh(part.geometry, part.material);
+      mesh.name = part.meshName;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      modelGroup.add(mesh);
+    }
+
+    loadedParts = parts;
+    activeContent = modelGroup;
+    root.add(modelGroup);
+  });
 
   const dispose = (): void => {
     disposed = true;
+    abortCtrl.abort();
     if (fallbackCleanup) {
       if (activeContent) root.remove(activeContent);
       fallbackCleanup();
       fallbackCleanup = null;
       activeContent = null;
-    } else if (activeContent) {
-      root.remove(activeContent);
-      disposeTree(activeContent);
+    } else if (loadedParts) {
+      if (activeContent) root.remove(activeContent);
+      disposeNormalizedGlbParts(loadedParts);
+      loadedParts = null;
       activeContent = null;
     }
     root.clear();
@@ -211,7 +187,7 @@ export function buildBangsaenRoundaboutLandmark(
     }),
   );
 
-  // 1. Outer Black & White Striped Curb Ring (radius = 13.3 m)
+  // 1. Outer Black & White Striped Curb Ring (radius = 13.3 m, real-world Thai curb height = 0.18 m)
   const curbTex = createCurbStripeTexture();
   textures.push(curbTex);
   const curbSideMat = trackMat(
@@ -221,16 +197,16 @@ export function buildBangsaenRoundaboutLandmark(
       metalness: 0.04,
     }),
   );
-  const outerCurbGeo = trackGeo(new THREE.CylinderGeometry(13.3, 13.5, 0.36, 48, 1, true));
+  const outerCurbGeo = trackGeo(new THREE.CylinderGeometry(13.3, 13.5, 0.18, 48, 1, true));
   const outerCurbMesh = new THREE.Mesh(outerCurbGeo, curbSideMat);
-  outerCurbMesh.position.y = 0.18;
+  outerCurbMesh.position.y = 0.09;
   outerCurbMesh.receiveShadow = true;
   group.add(outerCurbMesh);
 
   // Top cap of roundabout island apron (subtle concrete/lawn terrace)
   const islandCapGeo = trackGeo(new THREE.CylinderGeometry(13.3, 13.3, 0.08, 48));
   const islandCapMesh = new THREE.Mesh(islandCapGeo, grassApronMat);
-  islandCapMesh.position.y = 0.32;
+  islandCapMesh.position.y = 0.14;
   islandCapMesh.receiveShadow = true;
   group.add(islandCapMesh);
 
@@ -245,7 +221,7 @@ export function buildBangsaenRoundaboutLandmark(
     }),
   );
   const walkRingMesh = new THREE.Mesh(walkRingGeo, walkRingMat);
-  walkRingMesh.position.y = 0.37;
+  walkRingMesh.position.y = 0.19;
   walkRingMesh.receiveShadow = true;
   group.add(walkRingMesh);
 
@@ -254,7 +230,7 @@ export function buildBangsaenRoundaboutLandmark(
   const baseRadius = 11.2;
   const topRadius = 5.1;
   const stepHeight = 0.25;
-  const baseStartY = 0.36;
+  const baseStartY = 0.18;
 
   for (let i = 0; i < stepCount; i++) {
     const t = i / (stepCount - 1);
@@ -269,7 +245,7 @@ export function buildBangsaenRoundaboutLandmark(
     group.add(stepMesh);
   }
 
-  const summitY = baseStartY + stepCount * stepHeight; // ~2.11 m
+  const summitY = baseStartY + stepCount * stepHeight; // ~1.93 m
 
   // 3. Sculpted Trimmed Green Hedges & Shrubs around the Stepped Terrace
   const hedgeClusters: Array<{
@@ -282,13 +258,13 @@ export function buildBangsaenRoundaboutLandmark(
     light?: boolean;
   }> = [
     // Flanking curved foreground hedges (like the photo)
-    { angle: -0.78, radius: 9.6, y: 0.9, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
-    { angle: -0.52, radius: 7.4, y: 1.55, sx: 2.1, sy: 0.85, sz: 1.3 },
-    { angle: 0.78, radius: 9.6, y: 0.9, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
-    { angle: 0.52, radius: 7.4, y: 1.55, sx: 2.1, sy: 0.85, sz: 1.3 },
+    { angle: -0.78, radius: 9.6, y: 0.72, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
+    { angle: -0.52, radius: 7.4, y: 1.37, sx: 2.1, sy: 0.85, sz: 1.3 },
+    { angle: 0.78, radius: 9.6, y: 0.72, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
+    { angle: 0.52, radius: 7.4, y: 1.37, sx: 2.1, sy: 0.85, sz: 1.3 },
     // Backside symmetric hedges
-    { angle: Math.PI - 0.75, radius: 9.5, y: 0.9, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
-    { angle: Math.PI + 0.75, radius: 9.5, y: 0.9, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
+    { angle: Math.PI - 0.75, radius: 9.5, y: 0.72, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
+    { angle: Math.PI + 0.75, radius: 9.5, y: 0.72, sx: 2.8, sy: 0.95, sz: 1.5, light: true },
     // Upper accent bushes next to white pedestals
     { angle: -1.15, radius: 5.5, y: summitY + 0.15, sx: 1.35, sy: 0.8, sz: 1.15 },
     { angle: 1.15, radius: 5.5, y: summitY + 0.15, sx: 1.35, sy: 0.8, sz: 1.15 },
@@ -624,7 +600,8 @@ function createCurbStripeTexture(): THREE.CanvasTexture {
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.repeat.set(2, 1);
+  // 32 stripes * 5.25 = 168 alternating stripes around 84.19 m circumference (~0.501 m/stripe, seamless seam)
+  tex.repeat.set(5.25, 1);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   return tex;
