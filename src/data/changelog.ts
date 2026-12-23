@@ -23,6 +23,38 @@ export const CHANGELOG_STORAGE_KEY = 'drivevibe_last_seen_version';
  */
 export const CHANGELOG_RELEASES: readonly ChangelogRelease[] = [
   {
+    version: 'v0.2.1',
+    title: 'ALPINE REALISM UPGRADE',
+    subtitle: 'High-Quality PBR 3D Assets · Draco Instancing · Clean Glacier Snow',
+    date: 'DEC 2026',
+    items: [
+      {
+        badge: 'NEW',
+        title: 'Realistic PBR Alpine Spruce Forest (Hero + Far LOD)',
+        description:
+          'อัปเกรดป่าสน 4,200 ต้นเป็นโมเดล 3D PBR จริง (แยก Hero Spruce ริมถนนรับเงา/แสงทะลุใบ + Far LOD บนไหล่เขาไกล 1 Draw Call) พร้อมระบบ Procedural Fallback ไร้รอยต่อ',
+      },
+      {
+        badge: 'NEW',
+        title: 'High-Detail Bernese Swiss Chalets & Hillside Stone Plinths',
+        description:
+          'อัปเกรดหมู่บ้านชาเลต์ 32 หลังเป็นโมเดล 3D สไตล์สวิส 2 แบบ พร้อมฐานรากหินฝังลึกตามความชันเนินเขา แก้อาการตัวบ้านลอยบนทางลาด',
+      },
+      {
+        badge: 'NEW',
+        title: 'Photogrammetry Granite Boulders & Weathered Wood Fences',
+        description:
+          'เปลี่ยนโขดหินริมทะเลสาบ/ลำธาร ~940 ก้อนเป็นโมเดลสแกนหินแกรนิต PBR จริง และเปลี่ยนรั้วไม้ทุ่งหญ้าเป็นโมเดลไม้เก่าสมจริงแบบบีบอัด Draco',
+      },
+      {
+        badge: 'IMPROVED',
+        title: 'Clean Alpine Glacier Snow & Draco Streaming Pipeline',
+        description:
+          'เปลี่ยนพื้นผิวหิมะยอดเขาเป็นหิมะขาวละเอียดสะอาดตา และใช้ตัวถอดรหัส Draco แบบจำกัด Worker + คุมขนาดไฟล์รวมเพียง ~5.1 MB เพื่อรักษาเฟรมเรตบน iPad/มือถือ',
+      },
+    ],
+  },
+  {
     version: 'v0.2.0',
     title: 'ALPINE HORIZON',
     subtitle: 'Open World Swiss Alps · Unified Lobby · Phone Joystick (Beta)',

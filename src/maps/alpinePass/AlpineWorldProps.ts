@@ -1,9 +1,16 @@
 import * as THREE from 'three';
 import { Water } from 'three/examples/jsm/objects/Water.js';
+import {
+  buildInstancedAssetGroup,
+  disposeNormalizedGlbParts,
+  loadNormalizedGlbParts,
+  type InstancedAssetGroup,
+  type LoadNormalizedGlbOptions,
+} from '../../world/EnvAssetInstancer';
 import type { AlpineMaterialBundle } from './AlpineMaterials';
 import type { BuiltValleyLayout } from './AlpineValleyLayout';
 import { clamp01, fbm2D, lerp, mulberry32 } from './noise';
-import { ALPINE_VALLEY_CONFIG, type SwissSignSpec } from './types';
+import { ALPINE_MODEL_PATHS, ALPINE_VALLEY_CONFIG, type SwissSignSpec } from './types';
 
 export interface BuiltAlpineProps {
   readonly group: THREE.Group;
@@ -901,8 +908,8 @@ export function buildAlpineWorldProps(
     mat: THREE.Material,
     list: THREE.Matrix4[],
     castShadow = false,
-  ): void => {
-    if (list.length === 0) return;
+  ): THREE.InstancedMesh | null => {
+    if (list.length === 0) return null;
     const inst = new THREE.InstancedMesh(geo, mat, list.length);
     for (let i = 0; i < list.length; i++) inst.setMatrixAt(i, list[i]);
     inst.instanceMatrix.needsUpdate = true;
@@ -910,6 +917,19 @@ export function buildAlpineWorldProps(
     inst.receiveShadow = true;
     group.add(inst);
     disposables.push(inst);
+    return inst;
+  };
+
+  let isDisposed = false;
+  const abortCtrl = new AbortController();
+  const activeAssetGroups: InstancedAssetGroup[] = [];
+
+  const retireFallbackMeshes = (meshes: ReadonlyArray<THREE.InstancedMesh | null>): void => {
+    for (const m of meshes) {
+      if (!m) continue;
+      group.remove(m);
+      m.dispose();
+    }
   };
 
   mountMatrixBatch(railGeo, mats.railMat, railMats, true);
@@ -926,6 +946,7 @@ export function buildAlpineWorldProps(
     yaw: number;
     scale: number;
     roofColor: number;
+    glbShade: number;
   }> = [];
   const roofPalette = [0x363230, 0x4b382d, 0x6b3e2b, 0x2e2d2f, 0x5c3a28];
 
@@ -960,6 +981,7 @@ export function buildAlpineWorldProps(
       yaw: toLakeYaw,
       scale: 0.88 + rand() * 0.28,
       roofColor: roofPalette[chalets.length % roofPalette.length],
+      glbShade: 0.90 + (chalets.length % 5) * 0.04,
     });
   }
 
@@ -970,6 +992,12 @@ export function buildAlpineWorldProps(
     chaletGeos.roofGeo,
     chaletGeos.windowGeo,
   );
+
+  const fallbackChaletMeshes: THREE.InstancedMesh[] = [];
+  const chaletAMatrices: THREE.Matrix4[] = [];
+  const chaletAColors: THREE.Color[] = [];
+  const chaletBMatrices: THREE.Matrix4[] = [];
+  const chaletBColors: THREE.Color[] = [];
 
   if (chalets.length > 0) {
     const stoneInst = new THREE.InstancedMesh(
@@ -1009,6 +1037,15 @@ export function buildAlpineWorldProps(
 
       cTmp.setHex(c.roofColor);
       roofInst.setColorAt(i, cTmp);
+
+      const shadeColor = new THREE.Color().setScalar(c.glbShade);
+      if (i % 2 === 0) {
+        chaletAMatrices.push(dummy.matrix.clone());
+        chaletAColors.push(shadeColor);
+      } else {
+        chaletBMatrices.push(dummy.matrix.clone());
+        chaletBColors.push(shadeColor);
+      }
     }
 
     for (const inst of [stoneInst, timberInst, roofInst, winInst]) {
@@ -1017,6 +1054,7 @@ export function buildAlpineWorldProps(
       inst.receiveShadow = true;
       group.add(inst);
       disposables.push(inst);
+      fallbackChaletMeshes.push(inst);
     }
     if (roofInst.instanceColor) roofInst.instanceColor.needsUpdate = true;
   }
@@ -1056,7 +1094,7 @@ export function buildAlpineWorldProps(
       }
     }
   }
-  mountMatrixBatch(fenceGeo, mats.fenceWoodMat, fenceMats, true);
+  const fallbackFenceInst = mountMatrixBatch(fenceGeo, mats.fenceWoodMat, fenceMats, true);
 
   // --- 4. Dense Realistic Norway Spruce Forest (4,200 Multi-Tiered Alpha-Cutout Trees, Zero Road Obstruction!) ---
   type PineEntry = {
@@ -1066,6 +1104,7 @@ export function buildAlpineWorldProps(
     yaw: number;
     scale: number;
     color: THREE.Color;
+    glbTint: THREE.Color;
     nearRoad: boolean;
   };
   const pines: PineEntry[] = [];
@@ -1095,6 +1134,7 @@ export function buildAlpineWorldProps(
     const scale = lerp(scaleMin, scaleMax, Math.pow(rand(), 0.85));
     // Rich per-instance hue + brightness variation eliminates cloned plastic forest look!
     const tintMix = rand();
+    const valRand = rand();
     const col =
       tintMix < 0.25
         ? deepPine.clone().lerp(darkSpruce, tintMix / 0.25)
@@ -1103,7 +1143,15 @@ export function buildAlpineWorldProps(
           : tintMix < 0.82
             ? midSpruce.clone().lerp(oliveSpruce, (tintMix - 0.58) / 0.24)
             : oliveSpruce.clone().lerp(sunnySpruce, (tintMix - 0.82) / 0.18);
-    col.multiplyScalar(0.84 + rand() * 0.30);
+    col.multiplyScalar(0.84 + valRand * 0.30);
+
+    // Subtle white-centered albedo multiplier for textured PBR GLB spruces (preserves true bark & needle maps!)
+    const glbBrightness = 0.86 + valRand * 0.26;
+    const glbTint = new THREE.Color(
+      glbBrightness * lerp(0.93, 1.05, tintMix),
+      glbBrightness * lerp(0.96, 1.07, tintMix),
+      glbBrightness * lerp(1.02, 0.92, tintMix),
+    );
 
     pines.push({
       x,
@@ -1112,6 +1160,7 @@ export function buildAlpineWorldProps(
       yaw: rand() * Math.PI * 2,
       scale,
       color: col,
+      glbTint,
       nearRoad: roadDist < 58,
     });
     return true;
@@ -1149,8 +1198,17 @@ export function buildAlpineWorldProps(
     pushPine(wx, wz, 0.75, 2.25);
   }
 
-  const mountPineBatch = (batch: PineEntry[], castShadows: boolean): void => {
-    if (batch.length === 0) return;
+  const mountPineBatch = (
+    batch: PineEntry[],
+    castShadows: boolean,
+  ): {
+    fallbackMeshes: THREE.InstancedMesh[];
+    matrices: THREE.Matrix4[];
+    glbTints: THREE.Color[];
+  } => {
+    if (batch.length === 0) {
+      return { fallbackMeshes: [], matrices: [], glbTints: [] };
+    }
     const trunkInst = new THREE.InstancedMesh(mats.pineTrunkGeo, mats.pineTrunkMat, batch.length);
     const foliageInst = new THREE.InstancedMesh(
       mats.pineFoliageGeo,
@@ -1162,6 +1220,8 @@ export function buildAlpineWorldProps(
     foliageInst.castShadow = castShadows;
     foliageInst.receiveShadow = true;
 
+    const matrices: THREE.Matrix4[] = [];
+    const glbTints: THREE.Color[] = [];
     const dummy = new THREE.Object3D();
     for (let i = 0; i < batch.length; i++) {
       const p = batch[i];
@@ -1172,6 +1232,8 @@ export function buildAlpineWorldProps(
       trunkInst.setMatrixAt(i, dummy.matrix);
       foliageInst.setMatrixAt(i, dummy.matrix);
       foliageInst.setColorAt(i, p.color);
+      matrices.push(dummy.matrix.clone());
+      glbTints.push(p.glbTint);
     }
 
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1179,14 +1241,15 @@ export function buildAlpineWorldProps(
     if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
     group.add(trunkInst, foliageInst);
     disposables.push(trunkInst, foliageInst);
+    return { fallbackMeshes: [trunkInst, foliageInst], matrices, glbTints };
   };
 
-  mountPineBatch(
+  const nearPineMounted = mountPineBatch(
     pines.filter((p) => p.nearRoad),
     true,
   );
   // Far background mountain pines skip shadow pass (~60% fewer alphaTest shadow triangles!)
-  mountPineBatch(
+  const farPineMounted = mountPineBatch(
     pines.filter((p) => !p.nearRoad),
     false,
   );
@@ -1267,6 +1330,12 @@ export function buildAlpineWorldProps(
     });
   }
 
+  let fallbackRockInst: THREE.InstancedMesh | null = null;
+  const boulderAMatrices: THREE.Matrix4[] = [];
+  const boulderAColors: THREE.Color[] = [];
+  const boulderBMatrices: THREE.Matrix4[] = [];
+  const boulderBColors: THREE.Color[] = [];
+
   if (boulders.length > 0) {
     const rockInst = new THREE.InstancedMesh(mats.rockGeo, mats.rockMat, boulders.length);
     rockInst.castShadow = false;
@@ -1284,11 +1353,212 @@ export function buildAlpineWorldProps(
       rockInst.setMatrixAt(i, dummy.matrix);
       cTmp.setScalar(b.shade);
       rockInst.setColorAt(i, cTmp);
+
+      if (i % 2 === 0) {
+        boulderAMatrices.push(dummy.matrix.clone());
+        boulderAColors.push(cTmp.clone());
+      } else {
+        boulderBMatrices.push(dummy.matrix.clone());
+        boulderBColors.push(cTmp.clone());
+      }
     }
     rockInst.instanceMatrix.needsUpdate = true;
     if (rockInst.instanceColor) rockInst.instanceColor.needsUpdate = true;
     group.add(rockInst);
     disposables.push(rockInst);
+    fallbackRockInst = rockInst;
+  }
+
+  // --- Phase 1 Async High-Quality Draco GLB Instancing Stream (100% Graceful Procedural Fallback!) ---
+  const baseGlbOpts: LoadNormalizedGlbOptions = {
+    keepRealScale: true,
+    preservePivotY: false,
+    maxTextureAnisotropy: 8,
+    signal: abortCtrl.signal,
+    isDisposed: () => isDisposed,
+  };
+
+  const spruceGlbOpts: LoadNormalizedGlbOptions = {
+    ...baseGlbOpts,
+    materialOverride: ({ partName, meshName, materialName }, litMat, sliceGeo) => {
+      if (!(litMat instanceof THREE.MeshStandardMaterial)) return litMat;
+      const isFoliage = /foliage|branch|leaf|needle|atlas/i.test(
+        `${partName} ${meshName} ${materialName}`,
+      );
+      if (isFoliage) {
+        litMat.alphaTest = 0.42;
+        litMat.transparent = false;
+        litMat.depthWrite = true;
+        litMat.side = THREE.DoubleSide;
+        litMat.roughness = Math.max(litMat.roughness, 0.78);
+        litMat.metalness = Math.min(litMat.metalness, 0.04);
+        litMat.envMapIntensity = 0.54;
+        const minY = sliceGeo.boundingBox?.min.y ?? 0.6;
+        const maxY = sliceGeo.boundingBox?.max.y ?? 12.2;
+        mats.applyFoliageShader(litMat, { minY, maxY });
+      } else {
+        litMat.roughness = 0.92;
+        litMat.metalness = 0.02;
+        litMat.envMapIntensity = 0.38;
+      }
+      return litMat;
+    },
+  };
+
+  // P1a. Near-Road Realistic Norway Spruce (casts crisp alpha-cutout shadows)
+  if (nearPineMounted.matrices.length > 0) {
+    void loadNormalizedGlbParts(ALPINE_MODEL_PATHS.spruceHero, 'unitHeight', spruceGlbOpts).then(
+      (parts) => {
+        if (!parts || parts.length === 0) return;
+        if (isDisposed) {
+          disposeNormalizedGlbParts(parts);
+          return;
+        }
+        const heroGroup = buildInstancedAssetGroup(
+          'AlpineSpruceHeroNear',
+          parts,
+          nearPineMounted.matrices,
+          {
+            castShadow: true,
+            receiveShadow: true,
+            colors: nearPineMounted.glbTints,
+          },
+        );
+        group.add(heroGroup.group);
+        activeAssetGroups.push(heroGroup);
+        retireFallbackMeshes(nearPineMounted.fallbackMeshes);
+      },
+    );
+  }
+
+  // P1b. Far Mountain Background LOD Conifer (1 Draw Call, skips shadow map pass for iPad 60 FPS!)
+  if (farPineMounted.matrices.length > 0) {
+    void loadNormalizedGlbParts(ALPINE_MODEL_PATHS.spruceFar, 'unitHeight', spruceGlbOpts).then(
+      (parts) => {
+        if (!parts || parts.length === 0) return;
+        if (isDisposed) {
+          disposeNormalizedGlbParts(parts);
+          return;
+        }
+        const farGroup = buildInstancedAssetGroup(
+          'AlpineSpruceFarLod',
+          parts,
+          farPineMounted.matrices,
+          {
+            castShadow: false,
+            receiveShadow: true,
+            colors: farPineMounted.glbTints,
+          },
+        );
+        group.add(farGroup.group);
+        activeAssetGroups.push(farGroup);
+        retireFallbackMeshes(farPineMounted.fallbackMeshes);
+      },
+    );
+  }
+
+  // P2. Bernese Oberland Swiss Chalets A & B (preservePivotY: true keeps -3.05m stone plinth anchored in slopes!)
+  if (chaletAMatrices.length > 0 || chaletBMatrices.length > 0) {
+    const chaletOpts: LoadNormalizedGlbOptions = {
+      ...baseGlbOpts,
+      preservePivotY: true,
+    };
+    void Promise.all([
+      chaletAMatrices.length > 0
+        ? loadNormalizedGlbParts(ALPINE_MODEL_PATHS.chaletA, 'unitBox', chaletOpts)
+        : Promise.resolve(null),
+      chaletBMatrices.length > 0
+        ? loadNormalizedGlbParts(ALPINE_MODEL_PATHS.chaletB, 'unitBox', chaletOpts)
+        : Promise.resolve(null),
+    ]).then(([partsA, partsB]) => {
+      const aReady = chaletAMatrices.length === 0 || (partsA !== null && partsA.length > 0);
+      const bReady = chaletBMatrices.length === 0 || (partsB !== null && partsB.length > 0);
+      if (isDisposed || !aReady || !bReady) {
+        if (partsA) disposeNormalizedGlbParts(partsA);
+        if (partsB) disposeNormalizedGlbParts(partsB);
+        return;
+      }
+      if (partsA && chaletAMatrices.length > 0) {
+        const grpA = buildInstancedAssetGroup('AlpineSwissChaletA', partsA, chaletAMatrices, {
+          castShadow: true,
+          receiveShadow: true,
+          colors: chaletAColors,
+        });
+        group.add(grpA.group);
+        activeAssetGroups.push(grpA);
+      }
+      if (partsB && chaletBMatrices.length > 0) {
+        const grpB = buildInstancedAssetGroup('AlpineSwissChaletB', partsB, chaletBMatrices, {
+          castShadow: true,
+          receiveShadow: true,
+          colors: chaletBColors,
+        });
+        group.add(grpB.group);
+        activeAssetGroups.push(grpB);
+      }
+      retireFallbackMeshes(fallbackChaletMeshes);
+    });
+  }
+
+  // P3. CC0 Photogrammetry Granite Boulders A & B (layer 1 skips planar water mirror pass!)
+  if (boulderAMatrices.length > 0 || boulderBMatrices.length > 0) {
+    void Promise.all([
+      boulderAMatrices.length > 0
+        ? loadNormalizedGlbParts(ALPINE_MODEL_PATHS.boulderA, 'unitBox', baseGlbOpts)
+        : Promise.resolve(null),
+      boulderBMatrices.length > 0
+        ? loadNormalizedGlbParts(ALPINE_MODEL_PATHS.boulderB, 'unitBox', baseGlbOpts)
+        : Promise.resolve(null),
+    ]).then(([partsA, partsB]) => {
+      const aReady = boulderAMatrices.length === 0 || (partsA !== null && partsA.length > 0);
+      const bReady = boulderBMatrices.length === 0 || (partsB !== null && partsB.length > 0);
+      if (isDisposed || !aReady || !bReady) {
+        if (partsA) disposeNormalizedGlbParts(partsA);
+        if (partsB) disposeNormalizedGlbParts(partsB);
+        return;
+      }
+      if (partsA && boulderAMatrices.length > 0) {
+        const grpA = buildInstancedAssetGroup('AlpineGraniteBoulderA', partsA, boulderAMatrices, {
+          castShadow: false,
+          receiveShadow: true,
+          layer: 1,
+          colors: boulderAColors,
+        });
+        group.add(grpA.group);
+        activeAssetGroups.push(grpA);
+      }
+      if (partsB && boulderBMatrices.length > 0) {
+        const grpB = buildInstancedAssetGroup('AlpineGraniteBoulderB', partsB, boulderBMatrices, {
+          castShadow: false,
+          receiveShadow: true,
+          layer: 1,
+          colors: boulderBColors,
+        });
+        group.add(grpB.group);
+        activeAssetGroups.push(grpB);
+      }
+      retireFallbackMeshes([fallbackRockInst]);
+    });
+  }
+
+  // P4. Modular Weathered Alpine Wooden Pasture Fences (2 Draw Calls across entire valley!)
+  if (fenceMats.length > 0) {
+    void loadNormalizedGlbParts(ALPINE_MODEL_PATHS.fenceSegment, 'unitBox', baseGlbOpts).then(
+      (parts) => {
+        if (!parts || parts.length === 0) return;
+        if (isDisposed) {
+          disposeNormalizedGlbParts(parts);
+          return;
+        }
+        const fenceGroup = buildInstancedAssetGroup('AlpinePastureFences', parts, fenceMats, {
+          castShadow: true,
+          receiveShadow: true,
+        });
+        group.add(fenceGroup.group);
+        activeAssetGroups.push(fenceGroup);
+        retireFallbackMeshes([fallbackFenceInst]);
+      },
+    );
   }
 
   // --- 6. 3D Wind-Swaying Roadside Grass (15,500 Tufts) & Alpine Wildflowers (3,400 Clusters) ---
@@ -1428,6 +1698,11 @@ export function buildAlpineWorldProps(
       }
     },
     dispose: () => {
+      isDisposed = true;
+      abortCtrl.abort();
+      for (const ag of activeAssetGroups) {
+        ag.dispose();
+      }
       for (const pl of tunnelPointLights) {
         parentDisposeLight(pl);
       }
