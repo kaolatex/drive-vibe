@@ -126,9 +126,10 @@ async function main() {
     ['marble_cliff_02', 'marble_cliff_01', 'gray_rocks', 'rock_face'],
     ['2k', '1k'],
   );
+  // Avoid snow_04 (muddy tire ruts); prefer clean powdery snow_02 / snow_03
   const snow = await downloadTextureSet(
     'snow',
-    ['snow_04', 'snow_02'],
+    ['snow_02', 'snow_03'],
     ['2k', '1k'],
   );
   const asphalt = await downloadTextureSet(

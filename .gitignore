@@ -13,8 +13,12 @@ dist-ssr
 *.local
 
 # Raw source archives & unconverted large assets (excluded from GitHub / Cloudflare Pages)
+raw_assets/
 *.zip
 *.rar
+*.blend
+*.blend1
+*.psd
 public/assets/models/nissan_gtr_r35_nismo.glb
 
 # Editor directories and files
