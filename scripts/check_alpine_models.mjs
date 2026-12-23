@@ -21,13 +21,13 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
 const TARGET_SPECS = {
-  'spruce_hero.glb': { maxMb: 0.8, maxTris: 1200, maxMats: 4, expectDraco: true, note: 'nearRoad spruce (~12.2m, separate trunk + alpha foliage)' },
-  'spruce_far.glb': { maxMb: 0.3, maxTris: 300, maxMats: 3, expectDraco: true, note: 'far background spruce (~12.2m, low-poly/cross-card)' },
-  'chalet_a.glb': { maxMb: 2.5, maxTris: 4500, maxMats: 4, expectDraco: true, expectPlinth: true, note: 'Swiss Chalet variant A (~8.6x7.5x10.8m + plinth y <= -2.8m)' },
-  'chalet_b.glb': { maxMb: 2.5, maxTris: 4500, maxMats: 4, expectDraco: true, expectPlinth: true, note: 'Swiss Chalet variant B (~8.6x7.5x10.8m + plinth y <= -2.8m)' },
-  'boulder_a.glb': { maxMb: 0.5, maxTris: 600, maxMats: 2, expectDraco: true, note: 'Granite boulder A (~1m radius, layer 1)' },
-  'boulder_b.glb': { maxMb: 0.5, maxTris: 600, maxMats: 2, expectDraco: true, note: 'Granite boulder B (~1m radius, layer 1)' },
-  'fence_segment.glb': { maxMb: 0.3, maxTris: 250, maxMats: 2, expectDraco: true, note: 'Modular wooden pasture fence (~3.55m L x 1.25m H)' },
+  'spruce_hero.glb': { maxMb: 4.0, maxTris: 8500, maxMats: 4, expectDraco: true, note: 'Realistic PBR nearRoad spruce (~12.2m, bark + layered alpha branch cards, 1K-2K)' },
+  'spruce_far.glb': { maxMb: 1.0, maxTris: 900, maxMats: 3, expectDraco: true, note: 'Realistic LOD far background spruce (~12.2m, matched silhouette & alpha cards)' },
+  'chalet_a.glb': { maxMb: 6.0, maxTris: 22000, maxMats: 6, expectDraco: true, expectPlinth: true, note: 'Realistic Swiss Chalet A (~8.6x7.5x10.8m + stone plinth y <= -2.8m, 1K-2K PBR)' },
+  'chalet_b.glb': { maxMb: 6.0, maxTris: 22000, maxMats: 6, expectDraco: true, expectPlinth: true, note: 'Realistic Swiss Chalet B (~8.6x7.5x10.8m + stone plinth y <= -2.8m, 1K-2K PBR)' },
+  'boulder_a.glb': { maxMb: 2.0, maxTris: 5000, maxMats: 2, expectDraco: true, note: 'Photogrammetry granite boulder A (~1m radius, 1K-2K PBR, layer 1)' },
+  'boulder_b.glb': { maxMb: 2.0, maxTris: 5000, maxMats: 2, expectDraco: true, note: 'Photogrammetry granite boulder B (~1m radius, 1K-2K PBR, layer 1)' },
+  'fence_segment.glb': { maxMb: 1.0, maxTris: 2000, maxMats: 2, expectDraco: true, note: 'Realistic weathered alpine wooden fence (~3.55m L x 1.25m H, 1K PBR)' },
 };
 
 function parseImageDimensions(buf) {
