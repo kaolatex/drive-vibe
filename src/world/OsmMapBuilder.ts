@@ -14,6 +14,7 @@ import {
 import { applyLightingPresetToWater } from './CoastalWaterShader';
 import {
   buildInstancedAssetGroup,
+  disposeNormalizedGlbParts,
   loadNormalizedGlbParts,
   type InstancedAssetGroup,
   type NormalizedGlbPart,
@@ -135,6 +136,10 @@ const ENV_MODEL_PATHS = {
   palmTree: '/assets/models/env/palm-tree.glb',
   streetLamp: '/assets/models/env/street-lamp.glb',
   beachUmbrella: '/assets/models/env/bangsaen-beach-umbrella.glb',
+  thaiShophouse2F: '/assets/models/env/thai-shophouse-2f.glb',
+  thaiShophouse3F: '/assets/models/env/thai-shophouse-3f.glb',
+  thaiBeachCafe: '/assets/models/env/thai-beach-cafe.glb',
+  thaiHotelMidrise: '/assets/models/env/thai-hotel-midrise.glb',
 } as const;
 
 // Clean vertical elevation strata (R35 NISMO tires ride flush at y = 0.000, zero Z-fighting!)
@@ -148,6 +153,8 @@ const Y_BEACH_POLY = -0.032;
 const Y_FOAM = -0.028;
 const Y_PROMENADE = -0.024;
 const Y_SIDEWALK = -0.022;
+const Y_RAISED_SIDEWALK = 0.14;
+const Y_SIDEWALK_CURB_BASE = -0.032;
 
 const ROAD_Y_BY_TYPE: Record<string, number> = {
   motorway: 0.0,
@@ -209,10 +216,13 @@ export class OsmMapBuilder {
     group.name = `OsmWorld_${data.meta.name}`;
 
     const geometries: THREE.BufferGeometry[] = [];
+    const extraMaterials: THREE.Material[] = [];
+    const extraTextures: THREE.Texture[] = [];
     const managedInstancedGroups = new Set<InstancedAssetGroup>();
     const lampEmissiveMaterials: THREE.MeshStandardMaterial[] = [];
     let currentPreset = initialPreset;
     let disposed = false;
+    const abortCtrl = new AbortController();
 
     // Decoupled PBR Material & Texture Factory (Poly Haven 1K PBR + Procedural Fallback)
     const matSet: WorldMaterialSet = createWorldMaterialSet(maxAnisotropy, initialPreset);
@@ -226,23 +236,26 @@ export class OsmMapBuilder {
       options: {
         castShadow?: boolean;
         receiveShadow?: boolean;
+        preservePivotY?: boolean;
+        keepRealScale?: boolean;
+        colors?: readonly THREE.Color[];
         onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+        onMounted?: () => void;
       } = {},
     ): void => {
       if (matrices.length === 0) return;
 
-      void loadNormalizedGlbParts(glbUrl, normalizeMode, keepOriginXZ).then((parts) => {
-        if (!parts) return;
+      void loadNormalizedGlbParts(glbUrl, normalizeMode, {
+        keepPoleOrigin: keepOriginXZ,
+        preservePivotY: options.preservePivotY,
+        keepRealScale: options.keepRealScale,
+        maxTextureAnisotropy: Math.min(8, maxAnisotropy),
+        signal: abortCtrl.signal,
+        isDisposed: () => disposed,
+      }).then((parts) => {
+        if (!parts || parts.length === 0) return;
         if (disposed) {
-          const textures = new Set<THREE.Texture>();
-          for (const p of parts) {
-            p.geometry.dispose();
-            for (const val of Object.values(p.material)) {
-              if (val instanceof THREE.Texture) textures.add(val);
-            }
-            p.material.dispose();
-          }
-          for (const tex of textures) tex.dispose();
+          disposeNormalizedGlbParts(parts);
           return;
         }
 
@@ -250,17 +263,20 @@ export class OsmMapBuilder {
         const instGroup = buildInstancedAssetGroup(name, parts, matrices, {
           castShadow: options.castShadow,
           receiveShadow: options.receiveShadow,
+          colors: options.colors,
         });
         managedInstancedGroups.add(instGroup);
         group.add(instGroup.group);
+        options.onMounted?.();
       });
     };
 
-    // Precompute clipped N -> S Bangsaen coastline, roundabout center, & road clearance grids
+    // Precompute clipped N -> S Bangsaen coastline, roundabout center, smoothed major roads & road clearance grids
     const localCoast = this.extractLocalCoastline(data);
     const roundabout = this.detectBangsaenRoundabout(data);
-    const roadClearance = this.buildRoadClearanceGrid(data.roads);
-    const roadCoreGrid = this.buildRoadCoreGrid(data.roads);
+    const smoothedRoads = this.smoothMajorRoadNetwork(data.roads);
+    const roadClearance = this.buildRoadClearanceGrid(smoothedRoads);
+    const roadCoreGrid = this.buildRoadCoreGrid(smoothedRoads);
 
     // 1. Base Urban Ground Plane (matte concrete/coastal grass PBR)
     const landGeo = new THREE.PlaneGeometry(12000, 12000);
@@ -278,25 +294,35 @@ export class OsmMapBuilder {
     // 2B. OSM Commercial / Retail Plazas & Leisure Parks
     this.buildLanduseZonesGeometry(data.zones, matSet, group, geometries);
 
-    // 3. Roads (Asphalt + Lower Bangsaen Brick Pavers), Sidewalks, Seaside Promenade & Markings
-    this.buildRoadsAndSidewalksGeometry(data.roads, matSet, group, geometries);
+    // 3. Smooth Roads (Asphalt + Lower Bangsaen Brick Pavers), Raised 3D Sidewalks (+0.14m), Promenade & Markings
+    this.buildRoadsAndSidewalksGeometry(
+      smoothedRoads,
+      roundabout,
+      matSet,
+      group,
+      geometries,
+      extraMaterials,
+      extraTextures,
+      maxAnisotropy,
+    );
 
-    // 4. Cohesive Coastal Shophouses (OSM Buildings + OSM POIs + Procedural Roadside Fill) — 4 Draw Calls!
+    // 4. Cohesive Coastal Shophouses (Hero Zone 3D Modular Thai Kit GLBs + 8-Style Background City)
     const buildingCount = this.buildCoastalBuildingsAndRoadsideFill(
       data.buildings,
       data.pois ?? [],
-      data.roads,
+      smoothedRoads,
       localCoast,
       roundabout,
       roadCoreGrid,
       matSet,
       group,
       geometries,
+      mountExternalGlbInstances,
     );
 
-    // 5. External `street-lamp.glb` InstancedMesh aligned to real OSM highways & sidewalks
+    // 5. External `street-lamp.glb` InstancedMesh aligned to real OSM highways & raised sidewalks
     const lampCount = this.buildStreetlampInstances(
-      data.roads,
+      smoothedRoads,
       localCoast,
       roundabout,
       roadCoreGrid,
@@ -311,7 +337,7 @@ export class OsmMapBuilder {
     // 6. External `palm-tree.glb` InstancedMesh clusters along Upper & Lower Bangsaen / Wonnapha
     const palmCount = this.buildCoastalPalmInstances(
       localCoast,
-      data.roads,
+      smoothedRoads,
       roadClearance,
       mountExternalGlbInstances,
     );
@@ -319,12 +345,12 @@ export class OsmMapBuilder {
     // 7. External `bangsaen-beach-umbrella.glb` InstancedMesh vendor clusters along the beach
     const umbrellaCount = this.buildBeachUmbrellaInstances(
       localCoast,
-      data.roads,
+      smoothedRoads,
       roadClearance,
       mountExternalGlbInstances,
     );
 
-    // 8. Hero Landmark: Bangsaen Roundabout Monument (kept untouched per user instruction)
+    // 8. Hero Landmark: Bangsaen Roundabout Monument (via shared Draco EnvAssetInstancer)
     let landmark: BuiltLandmark | null = null;
     if (roundabout) {
       landmark = mountBangsaenRoundaboutLandmark(
@@ -338,7 +364,7 @@ export class OsmMapBuilder {
     // 9. Bangsaen Spatial Layout Rev.3 3D Vertical Slice
     //    (Blue pedestrian walk + grounded Som Tum stalls, Wonnapha seawall + granite rocks, open parking plazas, Thai signs)
     const verticalSlice: BuiltVerticalSlice | null = BangsaenVerticalSlice.build(
-      data.roads,
+      smoothedRoads,
       localCoast,
       roundabout,
       maxAnisotropy,
@@ -361,6 +387,7 @@ export class OsmMapBuilder {
 
     const dispose = (): void => {
       disposed = true;
+      abortCtrl.abort();
       landmark?.dispose();
       verticalSlice?.dispose();
       for (const instGroup of managedInstancedGroups) {
@@ -374,6 +401,8 @@ export class OsmMapBuilder {
         }
       });
       lampEmissiveMaterials.length = 0;
+      for (const tex of extraTextures) tex.dispose();
+      for (const mat of extraMaterials) mat.dispose();
       for (const geo of geometries) geo.dispose();
       matSet.dispose();
       group.clear();
@@ -427,6 +456,83 @@ export class OsmMapBuilder {
       return { x: 130.27, z: -69.97, facingAngle: Math.atan2(1.0, -0.34) };
     }
     return null;
+  }
+
+  /**
+   * Chaikin corner-cutting curve smoother preserving endpoints so T/Y junctions never crack.
+   * Turns angular OSM polygon segments on major highways, beachfront sweeps & roundabout rings
+   * into smooth GTA-style drivable curves.
+   */
+  private static smoothPolylinePoints(
+    points: readonly [number, number][],
+    iterations: number,
+  ): [number, number][] {
+    if (points.length < 3 || iterations <= 0) {
+      return points.map((p) => [p[0], p[1]]);
+    }
+    let current: [number, number][] = points.map((p) => [p[0], p[1]]);
+    for (let it = 0; it < iterations; it++) {
+      const next: [number, number][] = [[current[0][0], current[0][1]]];
+      for (let i = 0; i < current.length - 1; i++) {
+        const a = current[i];
+        const b = current[i + 1];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (segLen < 2.2) {
+          if (i > 0) next.push([a[0], a[1]]);
+          continue;
+        }
+        if (i === 0) {
+          next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+        } else if (i === current.length - 2) {
+          next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+        } else {
+          next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25]);
+          next.push([a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]);
+        }
+      }
+      const last = current[current.length - 1];
+      next.push([last[0], last[1]]);
+      current = next;
+    }
+    return current;
+  }
+
+  private static smoothMajorRoadNetwork(roads: readonly OsmRoad[]): OsmRoad[] {
+    return roads.map((road) => {
+      if (road.points.length < 3) return road;
+      // Preserve exact split junction vertex on `694840182` (`ROUNDABOUT_TO_BEACH_SPLIT_INDEX`)
+      if (road.id === ROUNDABOUT_TO_BEACH_SPLIT_ROAD_ID) return road;
+      const isRoundaboutRing = road.id === 154464422 || road.id === 1320610147;
+      const isMajor =
+        isRoundaboutRing ||
+        road.id === 154652978 ||
+        road.id === 36817678 ||
+        road.id === 154463462 ||
+        road.id === 472743062 ||
+        road.type === 'trunk' ||
+        road.type === 'primary' ||
+        road.type === 'secondary' ||
+        road.type === 'tertiary';
+      if (!isMajor) return road;
+      const iters = isRoundaboutRing ? 2 : 1;
+      return {
+        ...road,
+        points: this.smoothPolylinePoints(road.points, iters),
+      };
+    });
+  }
+
+  private static isInsideRoundaboutParkingOpenZone(
+    x: number,
+    z: number,
+    roundabout: { x: number; z: number } | null,
+  ): boolean {
+    if (roundabout && Math.hypot(x - roundabout.x, z - roundabout.z) < 35.0) return true;
+    return (
+      (x >= 84 && x <= 170 && z >= -64 && z <= 34) || // Block S wide-open South lot & driveways
+      (x >= 152 && x <= 208 && z >= -86 && z <= -34) || // Block E east storefront lot & driveways
+      (x >= 92 && x <= 210 && z >= -152 && z <= -90) // Block N north-east parking lot & driveways
+    );
   }
 
   private static extractLocalCoastline(data: OsmMapData): [number, number][] {
@@ -664,11 +770,40 @@ export class OsmMapBuilder {
     matSet: WorldMaterialSet,
     group: THREE.Group,
     geometries: THREE.BufferGeometry[],
+    mountExternalGlb: (
+      name: string,
+      glbUrl: string,
+      normalizeMode: 'unitBox' | 'unitHeight',
+      keepOriginXZ: boolean,
+      matrices: THREE.Matrix4[],
+      options?: {
+        castShadow?: boolean;
+        receiveShadow?: boolean;
+        preservePivotY?: boolean;
+        keepRealScale?: boolean;
+        colors?: readonly THREE.Color[];
+        onPartsLoaded?: (parts: NormalizedGlbPart[]) => void;
+        onMounted?: () => void;
+      },
+    ) => void,
   ): number {
     const variantCount = matSet.shophouseVariants.length;
     const buckets: THREE.Matrix4[][] = Array.from({ length: variantCount }, () => []);
     const bucketTints: number[][] = Array.from({ length: variantCount }, () => []);
     const occupiedCells = new Set<string>();
+
+    // Phase 4: Modular 3D Thai Coastal Building Kit buckets for the Hero Zone & prime beachfront frontage
+    // (`x: 0..310, z: -420..420`) — upgraded from boxes to real 3D balconies, awnings, cafe glass & hotel mid-rises!
+    type HeroKitKey = 'cafe' | 'shop2f' | 'shop3f' | 'hotel';
+    const heroKitBuckets: Record<
+      HeroKitKey,
+      { matrices: THREE.Matrix4[]; colors: THREE.Color[]; fallbackMatrices: THREE.Matrix4[] }
+    > = {
+      cafe: { matrices: [], colors: [], fallbackMatrices: [] },
+      shop2f: { matrices: [], colors: [], fallbackMatrices: [] },
+      shop3f: { matrices: [], colors: [], fallbackMatrices: [] },
+      hotel: { matrices: [], colors: [], fallbackMatrices: [] },
+    };
 
     const pos = new THREE.Vector3();
     const quat = new THREE.Quaternion();
@@ -717,6 +852,32 @@ export class OsmMapBuilder {
       return false;
     };
 
+    const isHero3DZone = (x: number, z: number): boolean =>
+      x >= 10 && x <= 310 && z >= -420 && z <= 420;
+
+    const pushHeroKitBuilding = (
+      kitKey: HeroKitKey,
+      x: number,
+      z: number,
+      w: number,
+      h: number,
+      d: number,
+      rotY: number,
+      tintHex: number,
+      scaleFactor = 1.0,
+    ): void => {
+      pos.set(x, 0, z);
+      quat.setFromAxisAngle(yAxis, rotY);
+      scale.setScalar(scaleFactor);
+      heroKitBuckets[kitKey].matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+      heroKitBuckets[kitKey].colors.push(new THREE.Color(tintHex));
+
+      // Lightweight fallback box matrix in case external GLB is missing or still streaming
+      pos.set(x, Y_LAND_BASE, z);
+      scale.set(w, h, d);
+      heroKitBuckets[kitKey].fallbackMatrices.push(new THREE.Matrix4().compose(pos, quat, scale));
+    };
+
     const pushBuilding = (
       x: number,
       z: number,
@@ -725,19 +886,38 @@ export class OsmMapBuilder {
       d: number,
       rotY: number,
       variantSeed: number,
+      forceHeroKit?: HeroKitKey,
     ): void => {
-      pos.set(x, Y_LAND_BASE, z);
-      quat.setFromAxisAngle(yAxis, rotY);
-      scale.set(w, h, d);
       const idx = Math.abs(Math.floor(variantSeed)) % variantCount;
-      buckets[idx].push(new THREE.Matrix4().compose(pos, quat, scale));
       const tintIdx = Math.floor(
         this.hash2D(x * 0.41 + variantSeed * 1.7, z * 0.59 - idx * 3.1) *
           COASTAL_BUILDING_TINT_PALETTE.length,
       );
-      bucketTints[idx].push(
-        COASTAL_BUILDING_TINT_PALETTE[tintIdx % COASTAL_BUILDING_TINT_PALETTE.length],
-      );
+      const tintHex = COASTAL_BUILDING_TINT_PALETTE[tintIdx % COASTAL_BUILDING_TINT_PALETTE.length];
+
+      // Upgrade prime Hero Zone & beachfront frontage lots to Modular 3D Thai Coastal Kit GLBs!
+      if (forceHeroKit || isHero3DZone(x, z)) {
+        const kitKey: HeroKitKey =
+          forceHeroKit ??
+          (h < 5.0
+            ? 'cafe'
+            : h < 8.4
+              ? 'shop2f'
+              : h < 12.2
+                ? 'shop3f'
+                : 'hotel');
+        const refW =
+          kitKey === 'cafe' ? 10.2 : kitKey === 'shop2f' ? 8.8 : kitKey === 'shop3f' ? 9.4 : 16.4;
+        const sf = THREE.MathUtils.clamp(w / refW, 0.86, 1.12);
+        pushHeroKitBuilding(kitKey, x, z, w, h, d, rotY, tintHex, sf);
+        return;
+      }
+
+      pos.set(x, Y_LAND_BASE, z);
+      quat.setFromAxisAngle(yAxis, rotY);
+      scale.set(w, h, d);
+      buckets[idx].push(new THREE.Matrix4().compose(pos, quat, scale));
+      bucketTints[idx].push(tintHex);
     };
 
     // --- Layer 1: Real OSM Building Footprints (including amenity/shop/tourism polygons) ---
@@ -800,8 +980,54 @@ export class OsmMapBuilder {
       const rotY = findNearestRoadYaw(poi.x, poi.z);
 
       if (footprintHitsRoad(poi.x, poi.z, w, d, rotY)) continue;
+      // Keep roundabout parking plazas & driveways completely unobstructed by POI nodes (e.g. 7-Eleven/Mr. Coffee on Block S lot)
+      if (this.isInsideRoundaboutParkingOpenZone(poi.x, poi.z, roundabout)) continue;
       markOccupied(poi.x, poi.z, Math.max(w, d) * 0.45);
-      pushBuilding(poi.x, poi.z, w, h, d, rotY, isHotel ? 3 : Math.floor(h1 * 12));
+      const poiKit: HeroKitKey | undefined = isHero3DZone(poi.x, poi.z)
+        ? isHotel
+          ? 'hotel'
+          : poi.kind === 'amenity'
+            ? 'cafe'
+            : 'shop2f'
+        : undefined;
+      pushBuilding(poi.x, poi.z, w, h, d, rotY, isHotel ? 3 : Math.floor(h1 * 12), poiKit);
+    }
+
+    // --- Layer 2B: Curated Hero Zone Coastal Commercial Anchor Buildings around Bangsaen Roundabout ---
+    // Anchors real Bangsaen landmarks (Kantary-inspired seafront hotel, Block N/E commercial shophouse rows,
+    // and Café Amazon BUU approach) right outside the Block S/E/N open parking aprons with zero road overlap!
+    if (roundabout) {
+      const heroAnchors: ReadonlyArray<{
+        x: number;
+        z: number;
+        rotY: number;
+        kit: HeroKitKey;
+        w: number;
+        h: number;
+        d: number;
+      }> = [
+        // Kantary-inspired Seafront Boutique Hotel framing the East side of Bangsaen Roundabout behind Block E lot
+        { x: 222.0, z: -64.0, rotY: -Math.PI * 0.5 + 0.35, kit: 'hotel', w: 16.4, h: 17.6, d: 13.2 },
+        // Café Amazon / Modern Beach Café along BUU approach (south of approach road, east of Block E)
+        { x: 234.5, z: -102.5, rotY: 2.62, kit: 'cafe', w: 10.2, h: 4.4, d: 8.6 },
+        // Northern commercial row framing Block N parking lot (`northYaw = 0.49`, facing south into lot!)
+        { x: 132.0, z: -162.5, rotY: 0.49, kit: 'shop3f', w: 9.4, h: 10.6, d: 10.0 },
+        { x: 143.0, z: -168.5, rotY: 0.49, kit: 'shop2f', w: 8.8, h: 7.4, d: 9.6 },
+        { x: 154.0, z: -174.5, rotY: 0.49, kit: 'cafe', w: 10.2, h: 4.4, d: 8.6 },
+        { x: 166.0, z: -181.0, rotY: 0.49, kit: 'shop3f', w: 9.4, h: 10.6, d: 10.0 },
+        // South-East commercial frontage framing the far east border of Block S open parking lot
+        { x: 174.0, z: -12.0, rotY: -1.15, kit: 'cafe', w: 10.2, h: 4.4, d: 8.6 },
+        { x: 170.5, z: 4.0, rotY: -1.15, kit: 'shop2f', w: 8.8, h: 7.4, d: 9.6 },
+        { x: 166.0, z: 18.0, rotY: -1.15, kit: 'shop3f', w: 9.4, h: 10.6, d: 10.0 },
+      ];
+
+      for (let i = 0; i < heroAnchors.length; i++) {
+        const a = heroAnchors[i];
+        if (isOccupied(a.x, a.z)) continue;
+        if (footprintHitsRoad(a.x, a.z, a.w, a.d, a.rotY)) continue;
+        markOccupied(a.x, a.z, Math.max(a.w, a.d) * 0.48);
+        pushBuilding(a.x, a.z, a.w, a.h, a.d, a.rotY, i + 1, a.kit);
+      }
     }
 
     // --- Layer 3: Procedural Roadside Shophouse Fill along Beachfront & Roundabout Frontage ---
@@ -893,7 +1119,11 @@ export class OsmMapBuilder {
                   !footprintHitsRoad(bx, bz, w, depth, rotY)
                 ) {
                   markOccupied(bx, bz, Math.min(w, depth) * 0.44);
-                  const variant = height > 9.8 ? 2 + (h2 > 0.5 ? 1 : 0) : Math.floor(h2 * 4);
+                  // Distribute across all 8 distinct coastal facade styles deterministically
+                  const variant =
+                    height > 9.8
+                      ? [2, 5, 7][Math.floor(h2 * 3) % 3]
+                      : Math.floor(h2 * variantCount) % variantCount;
                   pushBuilding(bx, bz, w, height, depth, rotY, variant);
                 }
               }
@@ -970,6 +1200,60 @@ export class OsmMapBuilder {
       inst.computeBoundingSphere();
       group.add(inst);
       totalBuildings += matrices.length;
+    }
+
+    // Mount Phase 4 Modular 3D Thai Coastal Building Kit GLBs with instant procedural box fallback!
+    const heroKitSpecs: ReadonlyArray<{
+      key: HeroKitKey;
+      name: string;
+      url: string;
+      fallbackStyleIdx: number;
+    }> = [
+      { key: 'cafe', name: 'HeroThaiBeachCafes_GLB', url: ENV_MODEL_PATHS.thaiBeachCafe, fallbackStyleIdx: 3 },
+      { key: 'shop2f', name: 'HeroThaiShophouses2F_GLB', url: ENV_MODEL_PATHS.thaiShophouse2F, fallbackStyleIdx: 0 },
+      { key: 'shop3f', name: 'HeroThaiShophouses3F_GLB', url: ENV_MODEL_PATHS.thaiShophouse3F, fallbackStyleIdx: 2 },
+      { key: 'hotel', name: 'HeroThaiHotelsMidrise_GLB', url: ENV_MODEL_PATHS.thaiHotelMidrise, fallbackStyleIdx: 7 },
+    ];
+
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      ((typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+        navigator.maxTouchPoints > 1);
+
+    for (const spec of heroKitSpecs) {
+      const b = heroKitBuckets[spec.key];
+      if (b.matrices.length === 0) continue;
+      totalBuildings += b.matrices.length;
+
+      // Instant fallback box InstancedMesh retired atomically once the Draco 3D GLB mounts
+      const fallbackInst = new THREE.InstancedMesh(
+        unitBoxGeo,
+        matSet.shophouseVariants[spec.fallbackStyleIdx % variantCount],
+        b.fallbackMatrices.length,
+      );
+      fallbackInst.name = `${spec.name}_Fallback`;
+      fallbackInst.castShadow = !isTouchDevice;
+      fallbackInst.receiveShadow = true;
+      for (let i = 0; i < b.fallbackMatrices.length; i++) {
+        fallbackInst.setMatrixAt(i, b.fallbackMatrices[i]);
+        fallbackInst.setColorAt(i, b.colors[i]);
+      }
+      fallbackInst.instanceMatrix.needsUpdate = true;
+      if (fallbackInst.instanceColor) fallbackInst.instanceColor.needsUpdate = true;
+      fallbackInst.computeBoundingSphere();
+      group.add(fallbackInst);
+
+      mountExternalGlb(spec.name, spec.url, 'unitBox', true, b.matrices, {
+        castShadow: !isTouchDevice,
+        receiveShadow: true,
+        preservePivotY: true,
+        keepRealScale: true,
+        colors: b.colors,
+        onMounted: () => {
+          group.remove(fallbackInst);
+          fallbackInst.dispose();
+        },
+      });
     }
 
     return totalBuildings;
@@ -1075,7 +1359,11 @@ export class OsmMapBuilder {
             occupiedCells.add(cellKey);
             const hRand = this.hash2D(px * 0.7, pz * 1.1);
             const heightMeters = 7.6 * (0.94 + hRand * 0.12);
-            pos.set(px, Y_SIDEWALK, pz);
+            const hasRaisedWalk =
+              (SIDEWALK_ROAD_TYPES.has(road.type) || road.id === 154652978 || road.id === 36817678) &&
+              !this.isInsideRoundaboutParkingOpenZone(px, pz, roundabout);
+            const baseY = hasRaisedWalk ? Y_RAISED_SIDEWALK - 0.01 : Y_SIDEWALK;
+            pos.set(px, baseY, pz);
             quat.setFromAxisAngle(yAxis, rotY);
             scale.setScalar(heightMeters);
             matrices.push(new THREE.Matrix4().compose(pos, quat, scale));
@@ -1550,21 +1838,72 @@ export class OsmMapBuilder {
   }
 
   /**
-   * Generates decoupled OSM Road (Asphalt + Lower Bangsaen Brick Pavers), Sidewalk,
-   * and Lane-Marking Base Geometries with strict metric 1:1 UVs and zero Z-fighting.
+   * Generates decoupled OSM Road (Asphalt + Lower Bangsaen Brick Pavers), Raised 3D Sidewalks (+0.14m),
+   * Roundabout Inner Apron + B&W Thai Curb Ring (closing the 3.71m monument gap), and Lane Markings.
    */
   private static buildRoadsAndSidewalksGeometry(
     roads: readonly OsmRoad[],
+    roundabout: { x: number; z: number } | null,
     matSet: WorldMaterialSet,
     group: THREE.Group,
     geometries: THREE.BufferGeometry[],
+    extraMaterials: THREE.Material[],
+    extraTextures: THREE.Texture[],
+    maxAnisotropy: number,
   ): void {
     const asphaltBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
     const paverBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
     const promenadeBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
     const sidewalkBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+    const raisedSidewalkBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
     const whiteLineBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
     const yellowLineBuf: RibbonBuffers = { positions: [], normals: [], uvs: [], indices: [] };
+
+    const isRoundaboutSkipId = (id: number): boolean =>
+      id === 154464422 ||
+      id === 1320610147 ||
+      id === 694840182 ||
+      id === 154464421 ||
+      id === 694840183;
+
+    // Splits a road polyline into contiguous sub-runs outside open parking plazas so raised curbs never block driveways
+    const appendRaisedSidewalksFiltered = (
+      points: readonly [number, number][],
+      halfWidth: number,
+      lateralOffset: number,
+    ): void => {
+      let run: [number, number][] = [];
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        if (this.isInsideRoundaboutParkingOpenZone(pt[0], pt[1], roundabout)) {
+          if (run.length >= 2) {
+            this.appendRaisedSidewalkRibbon(
+              raisedSidewalkBuf,
+              run,
+              halfWidth,
+              lateralOffset,
+              Y_RAISED_SIDEWALK,
+              Y_SIDEWALK_CURB_BASE,
+              SIDEWALK_TILE_METERS,
+            );
+          }
+          run = [];
+        } else {
+          run.push(pt);
+        }
+      }
+      if (run.length >= 2) {
+        this.appendRaisedSidewalkRibbon(
+          raisedSidewalkBuf,
+          run,
+          halfWidth,
+          lateralOffset,
+          Y_RAISED_SIDEWALK,
+          Y_SIDEWALK_CURB_BASE,
+          SIDEWALK_TILE_METERS,
+        );
+      }
+    };
 
     for (const road of roads) {
       if (road.points.length < 2) continue;
@@ -1572,13 +1911,13 @@ export class OsmMapBuilder {
       const y = ROAD_Y_BY_TYPE[road.type] ?? -0.013;
       const halfW = Math.max(road.width * 0.5, 2.0);
 
-      // Seaside red-grey brick promenade walkway + inland shop sidewalk along Bangsaen Sai 1 (Upper + Lower)
+      // Seaside red-grey brick promenade walkway + raised 3D inland shop sidewalk along Bangsaen Sai 1 (Upper + Lower)
       if (road.id === 154652978 || road.id === 36817678) {
         const first = road.points[0];
         const last = road.points[road.points.length - 1];
         // Normal of appendPolylineRibbon points left of travel; determine which sign points West (seaward)
         const dirSign = last[1] - first[1] >= 0 ? 1 : -1;
-        // Seaward brick promenade (3.0m wide) + Inland concrete shop sidewalk (3.4m wide)
+        // Seaward brick promenade (3.1m wide) + Inland flat apron base + Raised 3D (+0.14m) shop sidewalk outside parking lots
         this.appendPolylineRibbon(
           promenadeBuf,
           road.points,
@@ -1595,6 +1934,7 @@ export class OsmMapBuilder {
           -dirSign * (halfW + 1.65),
           SIDEWALK_TILE_METERS,
         );
+        appendRaisedSidewalksFiltered(road.points, 1.45, -dirSign * (halfW + 1.5));
       }
 
       // Exact split at the Bangsaen Roundabout -> Beachfront transition (`[87.3, -65.4]`):
@@ -1626,7 +1966,7 @@ export class OsmMapBuilder {
         this.appendPolylineRibbon(asphaltBuf, road.points, halfW, y, 0, ASPHALT_TILE_METERS);
       }
 
-      // Concrete sidewalk border flanking primary/secondary/tertiary non-paver roads
+      // Concrete sidewalk border + 3D raised curbs (+0.14m) flanking primary/secondary/tertiary non-paver roads
       if (SIDEWALK_ROAD_TYPES.has(road.type) && !isPaver) {
         this.appendPolylineRibbon(
           sidewalkBuf,
@@ -1636,6 +1976,10 @@ export class OsmMapBuilder {
           0,
           SIDEWALK_TILE_METERS,
         );
+        if (!isRoundaboutSkipId(road.id) && road.id !== 36817678) {
+          appendRaisedSidewalksFiltered(road.points, 1.1, halfW + 1.15);
+          appendRaisedSidewalksFiltered(road.points, 1.1, -(halfW + 1.15));
+        }
       }
 
       // On interlocking brick paver beachfront roads or short roundabout slip ramps, omit overlapping lane paint lines
@@ -1669,6 +2013,87 @@ export class OsmMapBuilder {
       swMesh.name = 'OsmSidewalks';
       group.add(swMesh);
       geometries.push(swGeo);
+    }
+
+    if (raisedSidewalkBuf.indices.length > 0) {
+      const rswGeo = this.finalizeRibbonGeometry(raisedSidewalkBuf);
+      const rswMesh = new THREE.Mesh(rswGeo, matSet.sidewalk);
+      rswMesh.castShadow = false;
+      rswMesh.receiveShadow = true;
+      rswMesh.name = 'OsmRaisedSidewalks3D';
+      group.add(rswMesh);
+      geometries.push(rswGeo);
+    }
+
+    // Close the 3.71 m Bangsaen Roundabout inner gap between `bangsaen-roundabout.glb` (r=12.85m)
+    // and the OSM ring road inner asphalt edge (r=14.32..16.56m) with:
+    // 1) Circular inner asphalt shoulder ring (r=14.0..18.6m) meeting the OSM ring seamlessly
+    // 2) Raised concrete plaza apron (r=12.4..14.8m, y=+0.12m) bridging right up to the monument curb
+    // 3) 3D Black-and-White Thai curb ring (r=14.8m, h=0.17m, ~0.50m/stripe)
+    if (roundabout) {
+      const innerShoulderGeo = new THREE.RingGeometry(14.0, 18.6, 64);
+      innerShoulderGeo.rotateX(-Math.PI / 2);
+      const sPos = innerShoulderGeo.getAttribute('position');
+      const sUv = innerShoulderGeo.getAttribute('uv');
+      for (let i = 0; i < sPos.count; i++) {
+        sUv.setXY(i, sPos.getX(i) / ASPHALT_TILE_METERS, sPos.getZ(i) / ASPHALT_TILE_METERS);
+      }
+      const innerShoulderMesh = new THREE.Mesh(innerShoulderGeo, matSet.asphalt);
+      innerShoulderMesh.position.set(roundabout.x, -0.0045, roundabout.z);
+      innerShoulderMesh.receiveShadow = true;
+      innerShoulderMesh.name = 'BangsaenRoundaboutInnerAsphaltShoulder';
+      group.add(innerShoulderMesh);
+      geometries.push(innerShoulderGeo);
+
+      const apronRingGeo = new THREE.RingGeometry(12.35, 14.82, 64);
+      apronRingGeo.rotateX(-Math.PI / 2);
+      const aPos = apronRingGeo.getAttribute('position');
+      const aUv = apronRingGeo.getAttribute('uv');
+      for (let i = 0; i < aPos.count; i++) {
+        aUv.setXY(i, aPos.getX(i) / SIDEWALK_TILE_METERS, aPos.getZ(i) / SIDEWALK_TILE_METERS);
+      }
+      const apronRingMesh = new THREE.Mesh(apronRingGeo, matSet.sidewalk);
+      apronRingMesh.position.set(roundabout.x, 0.12, roundabout.z);
+      apronRingMesh.receiveShadow = true;
+      apronRingMesh.name = 'BangsaenRoundaboutInnerConcreteApron';
+      group.add(apronRingMesh);
+      geometries.push(apronRingGeo);
+
+      const curbCanvas = document.createElement('canvas');
+      curbCanvas.width = 512;
+      curbCanvas.height = 32;
+      const cCtx = curbCanvas.getContext('2d');
+      if (cCtx) {
+        const stripes = 32;
+        const sw = curbCanvas.width / stripes;
+        for (let i = 0; i < stripes; i++) {
+          cCtx.fillStyle = i % 2 === 0 ? '#eef0f2' : '#1f2228';
+          cCtx.fillRect(i * sw, 0, sw + 1, curbCanvas.height);
+        }
+      }
+      const curbTex = new THREE.CanvasTexture(curbCanvas);
+      curbTex.wrapS = THREE.RepeatWrapping;
+      curbTex.wrapT = THREE.ClampToEdgeWrapping;
+      // 32 * 5.75 = 184 alternating stripes around 93.0m circumference (~0.505m/stripe, seamless even wrap)
+      curbTex.repeat.set(5.75, 1);
+      curbTex.colorSpace = THREE.SRGBColorSpace;
+      curbTex.anisotropy = Math.min(8, maxAnisotropy);
+      extraTextures.push(curbTex);
+
+      const curbMat = new THREE.MeshStandardMaterial({
+        map: curbTex,
+        roughness: 0.78,
+        metalness: 0.04,
+      });
+      extraMaterials.push(curbMat);
+
+      const innerCurbGeo = new THREE.CylinderGeometry(14.8, 14.92, 0.16, 64, 1, true);
+      const innerCurbMesh = new THREE.Mesh(innerCurbGeo, curbMat);
+      innerCurbMesh.position.set(roundabout.x, 0.05, roundabout.z);
+      innerCurbMesh.receiveShadow = true;
+      innerCurbMesh.name = 'BangsaenRoundaboutInnerCurbRing';
+      group.add(innerCurbMesh);
+      geometries.push(innerCurbGeo);
     }
 
     if (promenadeBuf.indices.length > 0) {
@@ -1821,6 +2246,133 @@ export class OsmMapBuilder {
         const v3 = v2 + 1;
         buf.indices.push(v0, v1, v2);
         buf.indices.push(v1, v3, v2);
+      }
+    }
+  }
+
+  /**
+   * Builds a 3D raised sidewalk ribbon (`topY = +0.14 m`) with left & right vertical curb walls
+   * dropping down to `baseY = -0.032 m` so roadside edges have crisp physical depth beside tires.
+   */
+  private static appendRaisedSidewalkRibbon(
+    buf: RibbonBuffers,
+    points: readonly [number, number][],
+    halfWidth: number,
+    lateralOffset: number,
+    topY: number,
+    baseY: number,
+    uvTileMeters: number,
+  ): void {
+    const n = points.length;
+    if (n < 2) return;
+
+    const uSpan = (halfWidth * 2) / Math.max(uvTileMeters, 0.5);
+    const curbH = topY - baseY;
+    const vCurb = curbH / Math.max(uvTileMeters, 0.5);
+
+    const leftX: number[] = [];
+    const leftZ: number[] = [];
+    const rightX: number[] = [];
+    const rightZ: number[] = [];
+    const normX: number[] = [];
+    const normZ: number[] = [];
+    const dists: number[] = [];
+    let dist = 0;
+
+    for (let i = 0; i < n; i++) {
+      const curr = points[i];
+      if (i > 0) dist += Math.hypot(curr[0] - points[i - 1][0], curr[1] - points[i - 1][1]);
+      dists.push(dist);
+
+      let nx = 0;
+      let nz = 0;
+      let miterScale = 1;
+      if (i === 0) {
+        const dx = points[1][0] - curr[0];
+        const dz = points[1][1] - curr[1];
+        const len = Math.hypot(dx, dz) || 1;
+        nx = -dz / len;
+        nz = dx / len;
+      } else if (i === n - 1) {
+        const dx = curr[0] - points[n - 2][0];
+        const dz = curr[1] - points[n - 2][1];
+        const len = Math.hypot(dx, dz) || 1;
+        nx = -dz / len;
+        nz = dx / len;
+      } else {
+        const dx1 = curr[0] - points[i - 1][0];
+        const dz1 = curr[1] - points[i - 1][1];
+        const len1 = Math.hypot(dx1, dz1) || 1;
+        const n1x = -dz1 / len1;
+        const n1z = dx1 / len1;
+
+        const dx2 = points[i + 1][0] - curr[0];
+        const dz2 = points[i + 1][1] - curr[1];
+        const len2 = Math.hypot(dx2, dz2) || 1;
+        const n2x = -dz2 / len2;
+        const n2z = dx2 / len2;
+
+        const bx = n1x + n2x;
+        const bz = n1z + n2z;
+        const bLen = Math.hypot(bx, bz);
+        if (bLen > 0.001) {
+          nx = bx / bLen;
+          nz = bz / bLen;
+          miterScale = Math.min(1 / Math.max(nx * n1x + nz * n1z, 0.35), 1.8);
+        } else {
+          nx = n1x;
+          nz = n1z;
+        }
+      }
+
+      const cx = curr[0] + nx * lateralOffset * miterScale;
+      const cz = curr[1] + nz * lateralOffset * miterScale;
+      const ox = nx * halfWidth * miterScale;
+      const oz = nz * halfWidth * miterScale;
+      leftX.push(cx - ox);
+      leftZ.push(cz - oz);
+      rightX.push(cx + ox);
+      rightZ.push(cz + oz);
+      normX.push(nx);
+      normZ.push(nz);
+    }
+
+    // 1. Top flat walkway deck (normal +Y)
+    const topBase = buf.positions.length / 3;
+    for (let i = 0; i < n; i++) {
+      const v = dists[i] / Math.max(uvTileMeters, 0.5);
+      buf.positions.push(leftX[i], topY, leftZ[i], rightX[i], topY, rightZ[i]);
+      buf.normals.push(0, 1, 0, 0, 1, 0);
+      buf.uvs.push(0, v, uSpan, v);
+      if (i > 0) {
+        const v0 = topBase + (i - 1) * 2;
+        buf.indices.push(v0, v0 + 1, v0 + 2, v0 + 1, v0 + 3, v0 + 2);
+      }
+    }
+
+    // 2. Left curb wall (normal -n)
+    const leftBase = buf.positions.length / 3;
+    for (let i = 0; i < n; i++) {
+      const v = dists[i] / Math.max(uvTileMeters, 0.5);
+      buf.positions.push(leftX[i], baseY, leftZ[i], leftX[i], topY, leftZ[i]);
+      buf.normals.push(-normX[i], 0, -normZ[i], -normX[i], 0, -normZ[i]);
+      buf.uvs.push(0, v, vCurb, v);
+      if (i > 0) {
+        const v0 = leftBase + (i - 1) * 2;
+        buf.indices.push(v0, v0 + 1, v0 + 2, v0 + 1, v0 + 3, v0 + 2);
+      }
+    }
+
+    // 3. Right curb wall (normal +n)
+    const rightBase = buf.positions.length / 3;
+    for (let i = 0; i < n; i++) {
+      const v = dists[i] / Math.max(uvTileMeters, 0.5);
+      buf.positions.push(rightX[i], topY, rightZ[i], rightX[i], baseY, rightZ[i]);
+      buf.normals.push(normX[i], 0, normZ[i], normX[i], 0, normZ[i]);
+      buf.uvs.push(0, v, vCurb, v);
+      if (i > 0) {
+        const v0 = rightBase + (i - 1) * 2;
+        buf.indices.push(v0, v0 + 1, v0 + 2, v0 + 1, v0 + 3, v0 + 2);
       }
     }
   }

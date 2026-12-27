@@ -16,7 +16,7 @@ export interface WorldMaterialSet {
   urbanGround: THREE.MeshStandardMaterial;
   commercialPlaza: THREE.MeshStandardMaterial;
   leisurePark: THREE.MeshStandardMaterial;
-  /** 4 cohesive Bangsaen coastal shophouse material arrays ([side, side, roof, roof, side, side]) */
+  /** 8 cohesive Bangsaen coastal shophouse material arrays ([side, side, roof, roof, side, side]) */
   shophouseVariants: readonly THREE.Material[][];
   water: THREE.ShaderMaterial;
   dispose: () => void;
@@ -421,6 +421,7 @@ export function createWorldMaterialSet(
       signBandHex: '#1f4e5f',
       floors: 2,
       seed: 101,
+      variantKind: 'shophouse',
     },
     {
       wallHex: '#d7e6ea',
@@ -430,6 +431,7 @@ export function createWorldMaterialSet(
       signBandHex: '#263f59',
       floors: 2,
       seed: 202,
+      variantKind: 'shophouse',
     },
     {
       wallHex: '#ecd8c4',
@@ -439,6 +441,7 @@ export function createWorldMaterialSet(
       signBandHex: '#6c3c32',
       floors: 3,
       seed: 303,
+      variantKind: 'hotel',
     },
     {
       wallHex: '#f2f0ea',
@@ -448,6 +451,47 @@ export function createWorldMaterialSet(
       signBandHex: '#593e29',
       floors: 2,
       seed: 404,
+      variantKind: 'cafe',
+    },
+    {
+      wallHex: '#f2e5b8',
+      trimHex: '#e2d29b',
+      awningPrimary: '#2a6b48',
+      awningSecondary: '#f8f5ec',
+      signBandHex: '#a3322a',
+      floors: 2,
+      seed: 505,
+      variantKind: 'heritage',
+    },
+    {
+      wallHex: '#d5d2cc',
+      trimHex: '#575552',
+      awningPrimary: '#363b42',
+      awningSecondary: '#d8cfc4',
+      signBandHex: '#2c2f33',
+      floors: 3,
+      seed: 606,
+      variantKind: 'cafe',
+    },
+    {
+      wallHex: '#f4eee2',
+      trimHex: '#dcd5c7',
+      awningPrimary: '#1f7a4c',
+      awningSecondary: '#e87a24',
+      signBandHex: '#185c3a',
+      floors: 2,
+      seed: 707,
+      variantKind: 'mart',
+    },
+    {
+      wallHex: '#dfebe4',
+      trimHex: '#f0f5f2',
+      awningPrimary: '#cc5847',
+      awningSecondary: '#f7f4ec',
+      signBandHex: '#2c5b6e',
+      floors: 3,
+      seed: 808,
+      variantKind: 'hotel',
     },
   ];
 
@@ -979,6 +1023,7 @@ interface CoastalFacadeStyle {
   readonly signBandHex: string;
   readonly floors: number;
   readonly seed: number;
+  readonly variantKind?: 'shophouse' | 'cafe' | 'hotel' | 'heritage' | 'mart';
 }
 
 /**
@@ -1190,17 +1235,39 @@ function createCoastalFacadeMaps(
           cCtx.fillRect(bx + 8, winY + 8, (bw - 16) * 0.48, winH - 16);
         }
 
-        // Aluminum mullions (3 sliding glass sections)
-        cCtx.fillStyle = '#dedbd3';
-        cCtx.fillRect(bx + bw / 3, winY + 4, 4, winH - 8);
-        cCtx.fillRect(bx + (bw * 2) / 3, winY + 4, 4, winH - 8);
-        cCtx.fillRect(bx + 4, winY + winH * 0.62, bw - 8, 4);
+        // Aluminum mullions (3 sliding glass sections) or traditional Thai louvered shutters
+        if (style.variantKind === 'heritage') {
+          cCtx.fillStyle = '#2d5c40';
+          cCtx.fillRect(bx + 4, winY + 4, 24, winH - 8);
+          cCtx.fillRect(bx + bw - 28, winY + 4, 24, winH - 8);
+          cCtx.fillStyle = 'rgba(20, 35, 25, 0.35)';
+          for (let ly = winY + 10; ly < winY + winH - 8; ly += 6) {
+            cCtx.fillRect(bx + 6, ly, 20, 2);
+            cCtx.fillRect(bx + bw - 26, ly, 20, 2);
+          }
+        } else {
+          cCtx.fillStyle = '#dedbd3';
+          cCtx.fillRect(bx + bw / 3, winY + 4, 4, winH - 8);
+          cCtx.fillRect(bx + (bw * 2) / 3, winY + 4, 4, winH - 8);
+          cCtx.fillRect(bx + 4, winY + winH * 0.62, bw - 8, 4);
+        }
 
-        // Balcony railing bars across bottom third of window
-        cCtx.fillStyle = '#4a4e52';
+        // Balcony railing bars across bottom third of window + Thai outdoor AC condenser unit
+        cCtx.fillStyle = style.variantKind === 'hotel' ? '#2e3338' : '#4a4e52';
         cCtx.fillRect(bx - 2, winY + winH - 22, bw + 4, 3);
         for (let rx = bx + 8; rx < bx + bw - 4; rx += 14) {
           cCtx.fillRect(rx, winY + winH - 22, 2, 22);
+        }
+        if ((f + bayIdx + style.seed) % 3 === 1) {
+          // Wall-mounted AC outdoor unit box on corner of balcony
+          const acX = bx + bw - 30;
+          const acY = winY + winH - 28;
+          cCtx.fillStyle = '#e5e3dc';
+          cCtx.fillRect(acX, acY, 26, 20);
+          cCtx.fillStyle = '#4c5258';
+          cCtx.beginPath();
+          cCtx.arc(acX + 10, acY + 10, 6.5, 0, Math.PI * 2);
+          cCtx.fill();
         }
       }
     }
@@ -1210,54 +1277,69 @@ function createCoastalFacadeMaps(
     const signH = 30;
     cCtx.fillStyle = style.signBandHex;
     cCtx.fillRect(14, signY, size - 28, signH);
-    cCtx.fillStyle = 'rgba(255, 250, 240, 0.82)';
-    cCtx.fillRect(36, signY + 9, 132, 10);
-    cCtx.fillRect(size * 0.5 + 32, signY + 9, 148, 10);
+    if (style.variantKind === 'mart') {
+      // Classic Thai convenience-store tricolor accent stripe
+      cCtx.fillStyle = '#d93829';
+      cCtx.fillRect(14, signY + 2, size - 28, 5);
+      cCtx.fillStyle = '#f28b20';
+      cCtx.fillRect(14, signY + 22, size - 28, 5);
+      cCtx.fillStyle = '#ffffff';
+      cCtx.fillRect(44, signY + 10, 150, 9);
+      cCtx.fillRect(size * 0.5 + 36, signY + 10, 140, 9);
+    } else {
+      cCtx.fillStyle = 'rgba(255, 250, 240, 0.82)';
+      cCtx.fillRect(36, signY + 9, 132, 10);
+      cCtx.fillRect(size * 0.5 + 32, signY + 9, 148, 10);
+    }
 
-    // 6. Ground-Floor Bays: Left bay = Thai Corrugated Steel Roller Shutter (ประตูม้วน),
-    //    Right bay = Sunlit Coastal Cafe / Shop Glass Front
+    // 6. Ground-Floor Bays:
+    //    - `cafe` / `mart` / `hotel`: wide sunlit glass vitrine on BOTH bays
+    //    - `shophouse` / `heritage`: Left bay corrugated steel roller shutter (ประตูม้วน), Right bay glass shopfront
     const shopTopY = signY + signH + 30;
     const shopH = size - shopTopY - 8;
-
-    // Left Bay — Corrugated Steel Roller Shutter (ประตูม้วน)
     const leftX = 28;
     const bayW = size * 0.5 - 46;
-    cCtx.fillStyle = '#aeb4b8';
-    cCtx.fillRect(leftX, shopTopY, bayW, shopH);
-    rCtx.fillStyle = 'rgb(165, 165, 165)';
-    rCtx.fillRect(leftX, shopTopY, bayW, shopH);
-    for (let sy = shopTopY + 4; sy < shopTopY + shopH; sy += 7) {
-      cCtx.fillStyle = 'rgba(55, 62, 68, 0.34)';
-      cCtx.fillRect(leftX, sy, bayW, 2);
-      cCtx.fillStyle = 'rgba(245, 248, 250, 0.28)';
-      cCtx.fillRect(leftX, sy + 2, bayW, 2);
+    const drawGlassShopBay = (bx: number, warmGlowAlpha: number): void => {
+      cCtx.fillStyle = '#3b3733';
+      cCtx.fillRect(bx, shopTopY, bayW, shopH);
+      const cafeGrad = cCtx.createLinearGradient(bx, shopTopY, bx, shopTopY + shopH);
+      cafeGrad.addColorStop(0, '#2a3e48');
+      cafeGrad.addColorStop(0.5, '#3b525c');
+      cafeGrad.addColorStop(1, '#263036');
+      cCtx.fillStyle = cafeGrad;
+      cCtx.fillRect(bx + 6, shopTopY + 6, bayW - 12, shopH - 10);
+      rCtx.fillStyle = 'rgb(42, 42, 42)';
+      rCtx.fillRect(bx + 6, shopTopY + 6, bayW - 12, shopH - 10);
+      cCtx.fillStyle = `rgba(255, 226, 175, ${warmGlowAlpha})`;
+      cCtx.fillRect(bx + 12, shopTopY + 14, bayW - 24, shopH * 0.52);
+      cCtx.fillStyle = '#e8e4dc';
+      cCtx.fillRect(bx + bayW * 0.52, shopTopY + 6, 4, shopH - 10);
+      cCtx.fillRect(bx + bayW * 0.52 + 12, shopTopY + shopH * 0.52, 4, 24);
+    };
+
+    if (style.variantKind === 'cafe' || style.variantKind === 'mart' || style.variantKind === 'hotel') {
+      drawGlassShopBay(leftX, style.variantKind === 'mart' ? 0.42 : 0.28);
+    } else {
+      // Left Bay — Corrugated Steel Roller Shutter (ประตูม้วน)
+      cCtx.fillStyle = '#aeb4b8';
+      cCtx.fillRect(leftX, shopTopY, bayW, shopH);
+      rCtx.fillStyle = 'rgb(165, 165, 165)';
+      rCtx.fillRect(leftX, shopTopY, bayW, shopH);
+      for (let sy = shopTopY + 4; sy < shopTopY + shopH; sy += 7) {
+        cCtx.fillStyle = 'rgba(55, 62, 68, 0.34)';
+        cCtx.fillRect(leftX, sy, bayW, 2);
+        cCtx.fillStyle = 'rgba(245, 248, 250, 0.28)';
+        cCtx.fillRect(leftX, sy + 2, bayW, 2);
+      }
+      cCtx.fillStyle = '#6f777d';
+      cCtx.fillRect(leftX, shopTopY + shopH - 10, bayW, 10);
+      cCtx.fillStyle = '#474e54';
+      cCtx.fillRect(leftX + bayW * 0.5 - 12, shopTopY + shopH - 22, 24, 9);
     }
-    // Shutter bottom rail & lock plate
-    cCtx.fillStyle = '#6f777d';
-    cCtx.fillRect(leftX, shopTopY + shopH - 10, bayW, 10);
-    cCtx.fillStyle = '#474e54';
-    cCtx.fillRect(leftX + bayW * 0.5 - 12, shopTopY + shopH - 22, 24, 9);
 
     // Right Bay — Beachfront Cafe / Shop Glass Door & Display Window
     const rightX = size * 0.5 + 18;
-    cCtx.fillStyle = '#3b3733';
-    cCtx.fillRect(rightX, shopTopY, bayW, shopH);
-    const cafeGrad = cCtx.createLinearGradient(rightX, shopTopY, rightX, shopTopY + shopH);
-    cafeGrad.addColorStop(0, '#2a3e48');
-    cafeGrad.addColorStop(0.5, '#3b525c');
-    cafeGrad.addColorStop(1, '#263036');
-    cCtx.fillStyle = cafeGrad;
-    cCtx.fillRect(rightX + 6, shopTopY + 6, bayW - 12, shopH - 10);
-    rCtx.fillStyle = 'rgb(42, 42, 42)';
-    rCtx.fillRect(rightX + 6, shopTopY + 6, bayW - 12, shopH - 10);
-
-    // Warm sunlit interior counter glow inside cafe shopfront
-    cCtx.fillStyle = 'rgba(255, 226, 175, 0.24)';
-    cCtx.fillRect(rightX + 12, shopTopY + 14, bayW - 24, shopH * 0.52);
-    // Glass door frame & stainless handle
-    cCtx.fillStyle = '#e8e4dc';
-    cCtx.fillRect(rightX + bayW * 0.52, shopTopY + 6, 4, shopH - 10);
-    cCtx.fillRect(rightX + bayW * 0.52 + 12, shopTopY + shopH * 0.52, 4, 24);
+    drawGlassShopBay(rightX, style.variantKind === 'mart' ? 0.42 : 0.26);
 
     // 7. Striped Coastal Fabric Awning (กันสาดผ้าใบ) across ground-floor shopfronts
     const awningY = signY + signH;
